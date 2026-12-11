@@ -9,6 +9,8 @@ not be the stock module. Cohere's ``logit_scale`` fold is exact only because ``(
 import importlib
 import inspect
 import time
+import types
+from unittest.mock import patch
 
 import torch
 from liger_kernel.transformers.swiglu import LigerExperts
@@ -17,9 +19,13 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from halo.distributed.expert_parallel.config import EPConfig
 from halo.distributed.expert_parallel.parallelize import apply_ep_layers
+from halo.model_loading.liger import cross_entropy
 from halo.model_loading.liger.family_specs import LIGER_FAMILY_SPECS
+from halo.model_loading.model_preparation import apply_family_patches
+from halo.models.head_transform import HeadTransform, resolve_head_transform_spec
 from tests.common.ep_reference import compare_grad, ep_layers
 from tests.common.harness import gpu_test_main, record_check
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, TINY_INKLING2_TEXT
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
@@ -54,16 +60,21 @@ GATED_ORACLE_ERROR_FLOOR = 1e-5
 # only has to catch a patch that silently stopped firing.
 GATED_NORM_MIN_SPEEDUP = 1.2
 LOSS_ATOL = 2e-2  # Both bf16 matmul + fp32 reduction.
+# Wide enough that a softcapped head's logits reach the cap (30 on the tiny Inklings), so dropping it moves the loss.
+SOFTCAP_HEAD_INIT_STD = 2.0
 GRAD_COS_MIN = 0.99
 
 NATIVE_SPECS = [spec for spec in LIGER_FAMILY_SPECS if spec.modeling_module]
 
-# Buildable from a tiny config in this repo. Cohere2 MoE carries a `logit_scale`; GLM-4.7-Flash's and Nemotron-H's FLCE
-# defaults are what production relies on for long-context runs.
+# Buildable from a tiny config in this repo. Cohere2 MoE carries a `logit_scale`, the Inklings a softcap the kernel
+# applies; the FLCE defaults of GLM-4.7-Flash, Nemotron-H and both Inklings are what production relies on for long
+# rows.
 FUSED_HEAD_FAMILIES = {
     "cohere2_moe": TINY_COHERE2_MOE_CONFIG,
     "glm4_moe_lite": TINY_GLM4_MOE_LITE_CONFIG,
     "nemotron_h": TINY_NEMOTRON_H_CONFIG,
+    "inkling2_text": TINY_INKLING2_TEXT,
+    "inkling2_loop_text": TINY_INKLING2_LOOP_TEXT,
 }
 
 # Keyed by the text model_type: the composite config ignores flat decoder kwargs, so only the text one builds tiny.
@@ -376,12 +387,21 @@ def _check_rope(spec, device) -> None:
 
 def _check_fused_head(model_type, tiny_config, device) -> None:
     config = CONFIG_MAPPING[model_type](**{**tiny_config, "attn_implementation": "eager"})
+    # As every load does: Inkling-2-Mini's message gates need theirs to run in bf16.
+    apply_family_patches(config, "eager")
     torch.manual_seed(SEED)
     reference = AutoModelForCausalLM.from_config(config).to(device=device, dtype=torch.bfloat16)
+    softcap = resolve_head_transform_spec(type(reference)).transform(config).softcap
+    if softcap is not None:
+        with torch.no_grad():
+            reference.lm_head.weight.normal_(std=SOFTCAP_HEAD_INIT_STD)
     reference.train()
 
-    input_ids = torch.randint(0, config.vocab_size, (BATCH, SEQ), device=device)
+    # The head's rows, which a vocabulary cut leaves below `vocab_size`.
+    input_ids = torch.randint(0, reference.get_output_embeddings().out_features, (BATCH, SEQ), device=device)
     labels = input_ids.clone()
+    # Unsupervised prompts of two lengths, which the fused loss leaves out of its rows.
+    labels[0, : SEQ // 4] = labels[1, : SEQ // 2] = -100
     reference_output = reference(input_ids=input_ids, labels=labels)
     reference_output.loss.backward()
     reference_grads = {name: p.grad.detach().clone() for name, p in reference.named_parameters() if p.grad is not None}
@@ -413,6 +433,15 @@ def _check_fused_head(model_type, tiny_config, device) -> None:
     worst_cos = cosines[worst_name]
     log(f"  {model_type}: worst gradient cosine {worst_cos:.5f} at {worst_name} over {len(cosines)} tensors")
     assert worst_cos > GRAD_COS_MIN, f"{model_type} gradient {worst_name} diverged (cos={worst_cos:.5f})"
+
+    if softcap is not None:
+        uncapped = types.SimpleNamespace(transform=lambda config: HeadTransform())
+        with torch.no_grad(), patch.object(cross_entropy, "resolve_head_transform_spec", lambda model_class: uncapped):
+            dropped = fused(input_ids=input_ids, labels=labels).loss.item()
+        log(f"  {model_type}: loss with the softcap dropped {dropped:.6f}")
+        assert abs(dropped - reference_output.loss.item()) > 10 * LOSS_ATOL, (
+            f"{model_type}'s logits never reach the softcap, so the check cannot tell it was applied"
+        )
 
 
 @gpu_test_main(min_world_size=1, prefix="test_liger_family_kernels")

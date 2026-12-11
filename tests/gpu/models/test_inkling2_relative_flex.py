@@ -1,24 +1,36 @@
 #!/usr/bin/env python
-"""Inkling 2 on ``inkling2_relative_flex``: the tiny model's logits and parameter gradients match the eager path on a
-batch whose rows outrun the sliding window and the relative extent and one of which is left-padded, at 48 and at 300
-tokens; a packed row of three documents scores each document as that document alone, in its logits and its gradients;
-the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 tokens;
-one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager; and
-at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's."""
+"""Inkling 2 on ``inkling2_relative_flex``, on the relative-logit kernel where it runs and on FlexAttention elsewhere:
+the tiny model's logits and parameter gradients match the eager path on a batch whose rows outrun the sliding window and
+the relative extent and one of which is left-padded, at 48 and at 300 tokens; a packed row of three documents scores
+each document as that document alone, in its logits and its gradients; the tiny Inkling-2-Mini, whose looped layers run
+three times, does both at 48 tokens; one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster
+and in less memory than eager; at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than
+the bf16 eager attention's; one bf16 call over a padded batch scores each row as that row alone; and under reentrant
+checkpointing, a recompute that takes back its first pass's attention output runs no forward kernel and gives the
+logits and gradients of one that runs it again, bit for bit, on both families, in fp32 and in bf16, where the full
+attention runs its far keys on FlashAttention 3; with the relative logits recomputed for the kernel's backward, a bf16
+step of either family, unchecked or checkpointed, holds none of them at its backward and keeps its logits and gradients
+bit for bit."""
 
+import contextlib
+import os
 import time
+from unittest import mock
 
 import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 
+from halo.kernels import relative_logit_attention as kernel
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     inkling2_relative_flex_attention,
     register_inkling2_relative_flex,
 )
 from halo.models.families.inkling2 import apply_inkling2_patches
+from halo.models.gradient_checkpointing import enable_scoped_gradient_checkpointing
+from halo.models.introspection.loops import layer_passes
 from tests.common.harness import gpu_test_main, record_check
-from tests.common.inkling2 import excite_messages
+from tests.common.inkling2 import excite_messages, recorded_relative_logits, relative_logit_recompute
 from tests.common.rank_log import log
 from tests.common.tiny_models import TINY_MOE_FAMILIES, tiny_family_model
 
@@ -181,7 +193,7 @@ def check_speed_and_memory() -> None:
         q.grad = k.grad = v.grad = rel.grad = sinks.grad = None
     log(
         f"  8,192 tokens fwd+bwd: eager {times['eager'][0]:.1f} ms / {times['eager'][1]:.1f} GiB peak, "
-        f"flex {times['flex'][0]:.1f} ms / {times['flex'][1]:.1f} GiB peak"
+        f"{INKLING2_RELATIVE_FLEX} {times['flex'][0]:.1f} ms / {times['flex'][1]:.1f} GiB peak"
     )
     assert times["flex"][0] < times["eager"][0], "flex is slower than eager"
     assert times["flex"][1] < times["eager"][1], "flex peaks above eager"
@@ -189,7 +201,7 @@ def check_speed_and_memory() -> None:
 
 def check_bf16_against_fp64() -> None:
     """One full-attention call at Inkling-2-Small's head shape (48 query and 8 KV heads of 128, relative extent 1024),
-    2,048 tokens. The bf16 kernel call takes ``_KERNEL_OPTIONS``, which the fp32 tiny model does not reach."""
+    2,048 tokens. The bf16 kernel call takes the device's tiles, which the fp32 tiny model does not reach."""
     heads, kv_heads, head_dim, extent, length = 48, 8, 128, 1024, 2048
     generator = torch.Generator(device=DEV).manual_seed(4)
     shapes = {
@@ -219,7 +231,10 @@ def check_bf16_against_fp64() -> None:
         }
         del got
     for name in reference:
-        log(f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, flex {errors['flex'][name]:.2e}")
+        log(
+            f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, "
+            f"{INKLING2_RELATIVE_FLEX} {errors['flex'][name]:.2e}"
+        )
     assert all(torch.isfinite(tensor).all() for tensor in reference.values()), "premise: a finite reference"
     gradients = [name for name in reference if name != "output"]
     flex_error, eager_error = (sum(errors[label][name] for name in gradients) for label in ("flex", "eager"))
@@ -227,6 +242,139 @@ def check_bf16_against_fp64() -> None:
         f"flex gradients are further from fp64 than eager's: summed relative error {flex_error:.2e} against "
         f"{eager_error:.2e}"
     )
+
+
+def check_batch_rows_are_the_rows_alone() -> None:
+    """bf16 at Inkling-2-Mini's head shape (24 query and 8 KV heads of 128, relative extent 1024), three rows of 1,500
+    tokens, one left-padded: the one kernel call over the batch gives each row the output and gradients that row
+    gets called alone, bit for bit."""
+    heads, kv_heads, head_dim, extent, length, batch = 24, 8, 128, 1024, 1500, 3
+    generator = torch.Generator(device=DEV).manual_seed(5)
+    shapes = {
+        "query": (batch, heads, length, head_dim),
+        "key": (batch, kv_heads, length, head_dim),
+        "value": (batch, kv_heads, length, head_dim),
+        # Laid out as the relative-logits patch emits it, [batch, q_len, heads, rel_extent] transposed.
+        "relative": (batch, length, heads, extent),
+        "sinks": (batch, heads, length, 1),
+    }
+    inputs = {
+        name: torch.randn(*shape, device=DEV, dtype=torch.bfloat16, generator=generator)
+        for name, shape in shapes.items()
+    }
+    attention_mask = torch.ones(batch, length, dtype=torch.long, device=DEV)
+    attention_mask[1, :300] = 0
+    grad_output = torch.randn(batch, length, heads, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+
+    def output_and_gradients(rows: slice) -> dict[str, torch.Tensor]:
+        leaves = {name: tensor[rows].clone().requires_grad_() for name, tensor in inputs.items()}
+        out, _ = inkling2_relative_flex_attention(
+            _Layer(),
+            leaves["query"],
+            leaves["key"],
+            leaves["value"],
+            attention_mask[rows],
+            scaling=head_dim**-0.5,
+            position_bias=leaves["relative"].transpose(1, 2),
+            sinks=leaves["sinks"],
+        )
+        out.backward(grad_output[rows])
+        return {"output": out.detach(), **{name: leaf.grad for name, leaf in leaves.items()}}
+
+    together = output_and_gradients(slice(None))
+    for row in range(batch):
+        alone = output_and_gradients(slice(row, row + 1))
+        for name, tensor in alone.items():
+            assert torch.equal(tensor, together[name][row : row + 1]), f"row {row}: the batch call's {name} differs"
+    log(f"  {batch} rows of {length} tokens: one call over the batch matches each row alone bit for bit")
+
+
+def _checkpointed_step(model, input_ids, replay: bool):
+    """Logits, gradients and forward-kernel launches of one training step under reentrant checkpointing."""
+    launches = []
+    run_forward = kernel._run_forward
+
+    def counted(*arguments):
+        launches.append(arguments[0].shape)
+        return run_forward(*arguments)
+
+    with (
+        mock.patch.object(kernel, "_run_forward", counted),
+        mock.patch.dict(os.environ, {"HALO_RELATIVE_LOGIT_REPLAY": "1" if replay else "0"}),
+    ):
+        logits, grads = _forward_backward(model, input_ids)
+    return logits, grads, len(launches)
+
+
+@contextlib.contextmanager
+def _deterministic_far_keys(dtype: torch.dtype):
+    """At 16 bits the full attention's far keys run on FlashAttention 3, whose gradients repeat bit for bit only under
+    deterministic algorithms; yields the merge's mock, to count the calls that took them."""
+    with mock.patch.object(kernel, "_merge_far_keys", wraps=kernel._merge_far_keys) as merges:
+        if dtype == torch.float32:
+            yield merges
+            return
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        try:
+            yield merges
+        finally:
+            torch.use_deterministic_algorithms(False)
+
+
+def check_recompute_replays_the_attention(family: str, dtype: torch.dtype) -> None:
+    model = _model(family).to(dtype).train()
+    _use(model, INKLING2_RELATIVE_FLEX)
+    enable_scoped_gradient_checkpointing(model, gradient_checkpointing_kwargs={"use_reentrant": True})
+    generator = torch.Generator(device=DEV).manual_seed(3)
+    input_ids = torch.randint(3, model.config.vocab_size, (2, SEVERAL_TILES), device=DEV, generator=generator)
+    calls = sum(layer_passes(model.config))
+    with _deterministic_far_keys(dtype) as merges:
+        logits, grads, launches = _checkpointed_step(model, input_ids, replay=True)
+        plain_logits, plain_grads, plain_launches = _checkpointed_step(model, input_ids, replay=False)
+    assert (merges.call_count > 0) == (dtype != torch.float32), f"{merges.call_count} far-key merges at {dtype}"
+    log(f"  {calls} layer calls: {launches} forward launches replayed, {plain_launches} recomputed")
+    assert plain_launches == 2 * calls, f"premise: {plain_launches} launches for {calls} recomputed layer calls"
+    assert launches == calls, f"{launches} forward launches for {calls} replayed layer calls"
+    assert torch.equal(logits, plain_logits), "the replayed step's logits differ"
+    assert grads.keys() == plain_grads.keys(), sorted(grads.keys() ^ plain_grads.keys())
+    for name, grad in grads.items():
+        assert torch.equal(grad, plain_grads[name]), f"{name} gradient differs between replay and recompute"
+
+
+def _relative_logit_step(model, input_ids):
+    """Logits and gradients of one training step, how many relative logits its passes with gradients made, how many
+    of them were alive at its backward and how many its backward made again."""
+    model.zero_grad(set_to_none=True)
+    with recorded_relative_logits() as (made, remade):
+        logits = model(input_ids=input_ids, use_cache=False).logits
+        alive = sum(logit() is not None for logit in made)
+        logits.float().square().mean().backward()
+    grads = {name: p.grad.detach().clone() for name, p in model.named_parameters() if p.grad is not None}
+    return logits.detach(), grads, len(made), alive, len(remade)
+
+
+def check_relative_logits_recomputed(family: str, checkpointed: bool) -> None:
+    model = _model(family).to(torch.bfloat16).train()
+    _use(model, INKLING2_RELATIVE_FLEX)
+    if checkpointed:
+        enable_scoped_gradient_checkpointing(model, gradient_checkpointing_kwargs={"use_reentrant": True})
+    generator = torch.Generator(device=DEV).manual_seed(4)
+    input_ids = torch.randint(3, model.config.vocab_size, (2, SEVERAL_TILES), device=DEV, generator=generator)
+    with _deterministic_far_keys(torch.bfloat16):
+        logits, grads, made, alive, remade = _relative_logit_step(model, input_ids)
+        with relative_logit_recompute():
+            again_logits, again_grads, again_made, again_alive, again_remade = _relative_logit_step(model, input_ids)
+    log(
+        f"  {made} relative logits: alive at the backward {alive} held, {again_alive} recomputed; made again "
+        f"{remade} and {again_remade}"
+    )
+    assert made == again_made == sum(layer_passes(model.config)), f"{made} relative logits made"
+    assert alive == (0 if checkpointed else made) and again_alive == 0, "relative logits alive at the backward"
+    assert remade == 0 and again_remade == made, f"{again_remade} of {made} relative logits made again"
+    assert torch.equal(logits, again_logits), "recomputing the relative logits changed the logits"
+    assert grads.keys() == again_grads.keys(), sorted(grads.keys() ^ again_grads.keys())
+    for name, grad in grads.items():
+        assert torch.equal(grad, again_grads[name]), f"recomputing the relative logits changed {name}'s gradient"
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)
@@ -243,6 +391,22 @@ def run(ctx) -> dict:
     )
     record_check(checks, "speed_and_memory", check_speed_and_memory)
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
+    record_check(checks, "batch_rows_are_the_rows_alone", check_batch_rows_are_the_rows_alone)
+    for family in ("inkling2_text", "inkling2_loop_text"):
+        for dtype in (torch.float32, torch.bfloat16):
+            record_check(
+                checks,
+                f"recompute_replays_the_attention[{family}, {dtype}]",
+                lambda family=family, dtype=dtype: check_recompute_replays_the_attention(family, dtype),
+            )
+        for checkpointed in (False, True):
+            record_check(
+                checks,
+                f"relative_logits_recomputed[{family}, checkpointed={checkpointed}]",
+                lambda family=family, checkpointed=checkpointed: check_relative_logits_recomputed(
+                    family, checkpointed
+                ),
+            )
     return {"checks": checks}
 
 

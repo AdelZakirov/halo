@@ -25,19 +25,23 @@ from halo.configs.parallelism_arguments import (
 )
 from halo.configs.parser import HaloArgumentParser, expand_strftime_directives
 from halo.data.pipeline.coordinated_map import datasets_cache_dir
+from halo.data.row_lengths import rows_share_one_length_across_ranks
 from halo.distributed.expert_parallel.deepep.dispatcher import destroy_all_dispatchers
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.distributed.rank_uniform_env import agree_rank_uniform_env
 from halo.entrypoints.data_setup import carry_image_refusal_above_adapters, reject_pp_media_placeholder_rows
 from halo.entrypoints.run_setup import configure_training_run, install_log_tee, prepare_distributed_resume
-from halo.env import nccl_timeout
+from halo.env import env_flag, nccl_timeout
 from halo.log import configure_training_logging
+from halo.model_loading.parallel.packed_experts import build_packed_expert_swap
 from halo.model_loading.parallel.peft_setup import split_expert_lora_targets
 from halo.models.attention.selection import effective_attn_implementation, enable_flash_attention_deterministic
+from halo.models.gradient_checkpointing_plan import resolve_budget_fraction
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import BIAS_UPDATE_MODES
+from halo.models.train_mode import install_train_mode_cache
 from halo.runtime.collectives import broadcast_from_rank0
-from halo.runtime.consensus import run_on_rank0_raising_everywhere
+from halo.runtime.consensus import reject_divergent_settings, run_on_rank0_raising_everywhere
 from halo.runtime.filesystem import verify_input_filesystem_sharing, verify_output_filesystem_sharing
 from halo.runtime.process_group import init_distributed
 from halo.runtime.ranks import get_local_rank, has_process_group, is_global_main_process
@@ -218,11 +222,13 @@ def configure_balancing_and_build_callbacks(
     max_seq_len: int | None = None,
     packed_rows: bool = False,
     multimodal_rows: bool = False,
+    train_dataset=None,
     teacher_is_student_checkpoint: bool = False,
 ) -> list:
     """COLLECTIVE. Configure MoE balancing for ``context.trainer_cls``'s loss and weight-sync capabilities, then build
-    the callback roster, the checkpointing plan last. ``packed_rows`` and ``multimodal_rows`` describe the collator.
-    ``teacher_is_student_checkpoint`` warns on a resolved bias update, ``auto`` included."""
+    the callback roster, the checkpointing plan last. ``packed_rows`` and ``multimodal_rows`` describe the collator;
+    the plan also takes unpacked ``train_dataset`` rows that all hold one length. ``teacher_is_student_checkpoint``
+    warns on a resolved bias update, ``auto`` included."""
     balancing_mode = configure_moe_balancing(
         args,
         model,
@@ -241,6 +247,24 @@ def configure_balancing_and_build_callbacks(
         generate_callback=generate_callback,
         max_seq_len=max_seq_len,
     )
+    packs_experts = env_flag("HALO_GRADIENT_CHECKPOINTING_PLAN_PACKED_EXPERTS")
+    # Asked of every run: the environment can switch the plan, its budget or its packed experts on some nodes alone,
+    # which would strand their peers.
+    reject_divergent_settings(
+        {
+            "gradient_checkpointing_plan": args.gradient_checkpointing_plan,
+            "budget_fraction": resolve_budget_fraction(context.parallelism_config.ep_group_size),
+            "packed_experts": packs_experts,
+        },
+        "gradient_checkpointing_plan (HALO_GRADIENT_CHECKPOINTING_PLAN replaces the config's value), "
+        "HALO_GRADIENT_CHECKPOINTING_PLAN_BUDGET_FRACTION or HALO_GRADIENT_CHECKPOINTING_PLAN_PACKED_EXPERTS",
+        "The plan measures and agrees across every rank.",
+    )
+    if packs_experts and args.gradient_checkpointing_plan != "auto":
+        raise ValueError(
+            "HALO_GRADIENT_CHECKPOINTING_PLAN_PACKED_EXPERTS lets the checkpointing plan pack the frozen experts, and "
+            "this run plans nothing: set gradient_checkpointing_plan: auto, or unset it."
+        )
     if args.gradient_checkpointing_plan == "auto":
         callbacks.append(
             build_gradient_checkpointing_plan_callback(
@@ -248,8 +272,9 @@ def configure_balancing_and_build_callbacks(
                 model,
                 context.parallelism_config,
                 context.trainer_cls,
-                packed_rows=packed_rows,
+                uniform_rows=packed_rows or rows_share_one_length_across_ranks(train_dataset),
                 multimodal_rows=multimodal_rows,
+                packed_experts=build_packed_expert_swap(model, context.parallelism_config) if packs_experts else None,
             )
         )
     return callbacks
@@ -295,6 +320,8 @@ def run_trainer(
         for line in extra_start_log or ():
             logger.info(f"  {line}")
 
+    if env_flag("HALO_TRAIN_MODE_CACHE"):
+        install_train_mode_cache(trainer.model)
     trainer.train(resume_from_checkpoint=context.resume_checkpoint)
 
     trainer.cleanup_ep()

@@ -11,7 +11,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from accelerate import PartialState
-from liger_kernel.transformers.functional import CrossEntropyOutput, liger_fused_linear_cross_entropy
 from peft import LoraConfig, get_peft_model
 
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets
@@ -27,6 +26,7 @@ from halo.models.introspection.config_access import set_config_field_run_scoped
 from tests.common.cp_model import head_input_lengths, unpatched_cp_wrapper
 from tests.common.ep_reference import random_token_batch
 from tests.common.equivalence.cp_equivalence import BATCH, CP_SIZE, FAMILIES, SEED, SEQ, tier_controls, tiny_model
+from tests.common.fused_linear_cross_entropy import torch_fused_linear_cross_entropy
 from tests.common.gloo import run_gloo_ranks
 from tests.common.parallelism import single_process_ep_config
 
@@ -38,20 +38,6 @@ AUX_SHARE_MIN = 1e3 * RELATIVE_TOLERANCE
 # Remote-code forwards without ``logits_to_keep``.
 LOGITS_LOSS_FAMILIES = ("bailing_moe",)
 AUX_LOSS_FAMILIES = ("gpt_oss", "qwen3_5_moe_text", "qwen3_moe")
-
-
-def torch_fused_linear_cross_entropy(
-    input, weight, target, bias=None, *, ignore_index, reduction, softcap, accum_dtype, return_predicted_tokens
-):
-    """Liger's ``liger_fused_linear_cross_entropy`` contract in plain torch; argmax is written as ``-1`` at an
-    ignored target."""
-    assert accum_dtype is torch.float32 and return_predicted_tokens
-    logits = F.linear(input, weight, bias).float()
-    if softcap is not None:
-        logits = softcap * torch.tanh(logits / softcap)
-    loss = F.cross_entropy(logits, target, ignore_index=ignore_index, reduction=reduction)
-    predicted = torch.where(target == ignore_index, -1, logits.argmax(dim=-1))
-    return CrossEntropyOutput(loss=loss, predicted_tokens=predicted)
 
 
 def _labels(pattern: str, vocab_size: int):
@@ -96,7 +82,7 @@ def _wrapped(name: str, cp_config, *, fused: bool) -> UlyssesModel:
 def _record_worker(rank: int, name: str, output: str) -> None:
     PartialState()
     cp_config = ParallelismConfig(cp_size=CP_SIZE).cp_config()
-    stand_in = patch.object(cross_entropy, "liger_fused_linear_cross_entropy", torch_fused_linear_cross_entropy)
+    stand_in = patch.object(cross_entropy, "_fused_linear_cross_entropy", torch_fused_linear_cross_entropy)
     with tier_controls("cpu"), stand_in:
         for pattern in LABEL_PATTERNS:
             runs = {}
@@ -202,7 +188,7 @@ def _requested(model: nn.Module) -> nn.Module:
 
 def _single_rank_step(model: nn.Module) -> dict:
     ids, labels = random_token_batch(model.get_input_embeddings().num_embeddings, BATCH, SEQ, "cpu", seed=SEED)
-    with patch.object(cross_entropy, "liger_fused_linear_cross_entropy", torch_fused_linear_cross_entropy):
+    with patch.object(cross_entropy, "_fused_linear_cross_entropy", torch_fused_linear_cross_entropy):
         return _step(unpatched_cp_wrapper(model).train(), ids, labels)
 
 
@@ -227,7 +213,7 @@ def _unlabelled_warnings(model: nn.Module, caplog, *, grad: bool) -> list[str]:
     with (
         caplog.at_level(logging.WARNING),
         torch.set_grad_enabled(grad),
-        patch.object(cross_entropy, "liger_fused_linear_cross_entropy", torch_fused_linear_cross_entropy),
+        patch.object(cross_entropy, "_fused_linear_cross_entropy", torch_fused_linear_cross_entropy),
     ):
         for call_labels in (None, labels, None):
             outputs = wrapper(input_ids=ids, labels=call_labels)
@@ -303,21 +289,6 @@ def test_a_tuner_over_the_plain_output_embedding_is_refused():
         fused_head_loss(model)
 
 
-def test_the_kernel_call_binds_to_the_real_liger_signature():
-    """The CPU stand-in only checks the keywords against itself."""
-    calls = []
-
-    def recorder(*args, **kwargs):
-        calls.append((args, kwargs))
-        return torch_fused_linear_cross_entropy(*args, **kwargs)
-
-    head = nn.Linear(16, 32, bias=False)
-    with patch.object(cross_entropy, "liger_fused_linear_cross_entropy", recorder):
-        fused_head_ce_sum(head, HeadTransform(softcap=3.0), torch.randn(4, 16), torch.randint(0, 32, (4,)))
-    ((args, kwargs),) = calls
-    inspect.signature(liger_fused_linear_cross_entropy).bind(*args, **kwargs)
-
-
 def test_an_unverifiable_head_path_is_refused_with_its_reason():
     def unverifiable(_model):
         raise ValueError("the probe could not verify it")
@@ -361,7 +332,7 @@ def test_the_kernel_scores_the_family_head_path(transform):
     expected_grads = hidden.grad.clone(), head.weight.grad.clone()
     hidden.grad, head.weight.grad = None, None
 
-    with patch.object(cross_entropy, "liger_fused_linear_cross_entropy", torch_fused_linear_cross_entropy):
+    with patch.object(cross_entropy, "_fused_linear_cross_entropy", torch_fused_linear_cross_entropy):
         loss, predicted = fused_head_ce_sum(head, transform, hidden, targets)
     loss.backward()
     assert _relative_gap(loss.detach(), reference.detach()) <= RELATIVE_TOLERANCE

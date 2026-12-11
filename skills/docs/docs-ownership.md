@@ -135,7 +135,12 @@ changes.
 | `halo/kernels/fla_launch.py` | `agent-docs/models/qwen3_5.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/kernels/gated_delta_backward.py` | `agent-docs/models/qwen3_5.md`, `agent-docs/reference/troubleshooting.md` |
 | `halo/models/families/inkling2.py` | `agent-docs/models/inkling2.md` |
-| `halo/model_loading/parallel/frozen_experts.py`, `halo/distributed/expert_parallel/moe_layer/frozen_banks.py` | `agent-docs/optimization/low-precision-moe-kernels.md` (Frozen expert banks); a family's release layout also its `agent-docs/models/` page |
+| `halo/models/recomputed_inputs.py` | `agent-docs/models/inkling2.md`, `agent-docs/training-methods/callbacks.md` |
+| `halo/kernels/attention_residual.py` | `agent-docs/models/inkling2.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/kernels/rms_norm_cast.py` | `agent-docs/models/inkling2.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/kernels/softcapped_swiglu.py` | `agent-docs/models/inkling2.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/models/families/inkling2_compiled.py` | `agent-docs/models/inkling2.md`, `agent-docs/optimization/torch-compile.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/model_loading/parallel/frozen_experts.py`, `halo/model_loading/parallel/packed_experts.py`, `halo/distributed/expert_parallel/moe_layer/frozen_banks.py` | `agent-docs/optimization/low-precision-moe-kernels.md` (Frozen expert banks); a family's release layout also its `agent-docs/models/` page |
 | `halo/model_loading/checkpoint_coverage.py` | `agent-docs/reference/checkpoints.md`, `agent-docs/reference/troubleshooting.md`; the full-weight loads under accelerate FSDP also `agent-docs/parallelism/data-parallelism.md` |
 | `halo/model_loading/dtype.py` | `agent-docs/models/README.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/models/introspection/config_access.py` | `agent-docs/models/README.md`, `agent-docs/reference/checkpoints.md`, `agent-docs/training-methods/callbacks.md` |
@@ -169,13 +174,15 @@ changes.
 | `halo/` area | Owning doc page(s) |
 |---|---|
 | `halo/model_loading/liger/` | `agent-docs/optimization/liger-kernels.md` |
+| `halo/models/body_graph.py` | `agent-docs/optimization/cuda-graph-body.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/models/train_mode.py` | `agent-docs/reference/trainer-architecture.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/optimizers/` | `agent-docs/optimization/{bf16-optimizer,muon-optimizer,flash-adamw}.md` |
 | `halo/optimizers/step_skip.py` | `agent-docs/reference/trainer-architecture.md`, `agent-docs/optimization/bf16-optimizer.md`, `agent-docs/optimization/muon-optimizer.md` |
 | `halo/kernels/lowp/block_fp8.py`, `halo/models/fp8_rollout.py`, `halo/checkpoint/tools/block_fp8_export.py` | `agent-docs/infrastructure/rollout-servers.md`, `agent-docs/reference/scripts-reference.md` |
 | `halo/kernels/lowp/` | `agent-docs/optimization/low-precision-moe-kernels.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/model_loading/parallel/lowp_compute.py` | `agent-docs/optimization/low-precision-moe-kernels.md` |
 | `halo/kernels/histogram.py` | `agent-docs/training-methods/callbacks.md` |
-| `halo/kernels/expert_gemm.py`, `halo/kernels/grouped_mm.py` | `agent-docs/optimization/grouped-gemm.md` |
+| `halo/kernels/expert_gemm.py`, `halo/kernels/grouped_mm.py`, `halo/kernels/grouped_mm_triton.py` | `agent-docs/optimization/grouped-gemm.md`; the env knob also `agent-docs/reference/configuration-reference.md` |
 | `halo/kernels/fused_glu.py` | `agent-docs/models/glm4.md`, `agent-docs/models/gpt-oss.md`, `agent-docs/optimization/liger-kernels.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `agent-docs/optimization/grouped-gemm.md`, `agent-docs/optimization/torch-compile.md`, `agent-docs/parallelism/expert-parallelism.md` |
 | `halo/kernels/moe_permute.py` | `agent-docs/optimization/grouped-gemm.md`, `agent-docs/parallelism/expert-parallelism.md`, `agent-docs/reference/troubleshooting.md` |
 | `halo/kernels/moe_route_sort.py` | `agent-docs/optimization/grouped-gemm.md`, `agent-docs/infrastructure/deepep.md`, `agent-docs/parallelism/expert-parallelism.md`, `agent-docs/optimization/torch-compile.md`, `agent-docs/reference/troubleshooting.md` |
@@ -191,7 +198,8 @@ changes.
 | `halo/models/attention/packed_position_ids.py` | `agent-docs/optimization/flash-attention.md`, `agent-docs/models/zaya.md` |
 | `halo/models/attention/remote_flash_attention.py`, `halo/models/attention/tensor_memo.py` | `agent-docs/models/bailing.md`, `agent-docs/optimization/flash-attention.md`, `agent-docs/data/collators.md` |
 | `halo/models/attention/sdpa_flex_sliding.py` | `agent-docs/optimization/flash-attention.md`, `agent-docs/models/gemma4.md`, `agent-docs/models/step3p7.md` |
-| `halo/models/attention/inkling2_relative_flex.py` | `agent-docs/models/inkling2.md`, `agent-docs/optimization/flash-attention.md`, `agent-docs/data/collators.md` |
+| `halo/models/attention/inkling2_relative_flex.py` | `agent-docs/models/inkling2.md`, `agent-docs/optimization/flash-attention.md`, `agent-docs/data/collators.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/kernels/relative_logit_attention.py`, `halo/kernels/relative_logit_flash.py`, `third_party/flash_attn_cute/` | `agent-docs/optimization/flash-attention.md`, `agent-docs/models/inkling2.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `human-docs/environment-variables.md` |
 | `halo/models/attention/gpt_oss_sinks.py` | `agent-docs/models/gpt-oss.md`, `agent-docs/reference/configuration-reference.md` |
 | `torch.compile` call sites | `agent-docs/optimization/torch-compile.md` |
 | `halo/model_loading/parallel/{peft_setup,freeze_patterns}.py` | `agent-docs/optimization/peft.md` |
@@ -201,7 +209,7 @@ changes.
 | `halo/` area | Owning doc page(s) |
 |---|---|
 | `halo/callbacks/` | `agent-docs/training-methods/callbacks.md` |
-| `halo/callbacks/gradient_checkpointing_plan.py`, `halo/models/gradient_checkpointing_plan.py` | `agent-docs/training-methods/callbacks.md`, `agent-docs/data/filesystem-handling.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/callbacks/gradient_checkpointing_plan.py`, `halo/models/gradient_checkpointing_plan.py`, `halo/data/row_lengths.py` | `agent-docs/training-methods/callbacks.md`, `agent-docs/data/filesystem-handling.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/callbacks/factory.py` | `agent-docs/training-methods/callbacks.md`, `agent-docs/optimization/throughput-benchmarks.md` |
 | `halo/callbacks/torch_profiler.py` | `agent-docs/training-methods/callbacks.md`, `agent-docs/reference/debugging.md` |
 | `halo/models/moe/{balancing,config_fields,router_logits,router_aux_gradient}.py`, `halo/callbacks/balancing.py` | `agent-docs/training-methods/callbacks.md`, `agent-docs/models/README.md` |

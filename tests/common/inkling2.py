@@ -5,11 +5,15 @@ reference."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import weakref
+from collections.abc import Iterator
 
 import torch
+import transformers.models.inkling2_loop.modeling_inkling2_loop as loop_modeling
 from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
@@ -19,6 +23,9 @@ from transformers.models.inkling2_loop.modeling_inkling2_loop import Inkling2Loo
 
 from halo.kernels.lowp.frozen_bank import FrozenExpertBank
 from halo.kernels.lowp.quantization import quantize_mxfp8, quantize_nvfp4
+from halo.models.families import inkling2 as inkling2_family
+from halo.models.families.inkling2 import apply_inkling2_message_recompute
+from halo.models.gradient_checkpointing import in_backward_pass
 
 # K stays a multiple of both block sizes (16, 32) on both projections; 6 layers at 3 per attention-residual block
 # cover two blocks, and the default layer types put the one full-attention layer last.
@@ -64,6 +71,8 @@ TINY_INKLING2_LOOP_TEXT = {
     "loop_gate_rank": 8,
 }
 TINY_INKLING2_LOOP_MXFP8_LAYERS = frozenset({6, 7})
+MESSAGE_RECOMPUTE_KNOB = "HALO_INKLING2_MESSAGE_RECOMPUTE"
+RELATIVE_LOGIT_RECOMPUTE_KNOB = "HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE"
 NVFP4_OUTER_SCALE_DENOMINATOR = 448.0 * 6.0
 
 _EXPERT_KEY = "model.llm.layers.{layer}.mlp.experts.{proj}"
@@ -78,6 +87,87 @@ def excite_messages(model) -> None:
                 param.normal_()
             elif "_message_gate." in name and "_gate_proj." in name:
                 param.normal_(std=0.2)
+
+
+@contextlib.contextmanager
+def message_recompute() -> Iterator[None]:
+    """``HALO_INKLING2_MESSAGE_RECOMPUTE``'s patches for the block, Mini's message read and looped layer classes put
+    back as they were after it."""
+    residual = loop_modeling.Inkling2LoopMessageAttentionResidual
+    layers = (loop_modeling.Inkling2LoopSlidingLoopDecoderLayer, loop_modeling.Inkling2LoopFullLoopDecoderLayer)
+    read, calls = residual.forward, [layer.__dict__.get("__call__") for layer in layers]
+    previous = os.environ.get(MESSAGE_RECOMPUTE_KNOB)
+    os.environ[MESSAGE_RECOMPUTE_KNOB] = "1"
+    try:
+        apply_inkling2_message_recompute()
+        yield
+    finally:
+        if previous is None:
+            del os.environ[MESSAGE_RECOMPUTE_KNOB]
+        else:
+            os.environ[MESSAGE_RECOMPUTE_KNOB] = previous
+        residual.forward = read
+        for layer, call in zip(layers, calls, strict=True):
+            if call is not None:
+                layer.__call__ = call
+            elif "__call__" in layer.__dict__:
+                del layer.__call__
+
+
+@contextlib.contextmanager
+def recorded_messages() -> Iterator[list[weakref.ref]]:
+    """A weak reference to every message Mini's message read returns in the block, in call order."""
+    residual = loop_modeling.Inkling2LoopMessageAttentionResidual
+    read = residual.forward
+    refs: list[weakref.ref] = []
+
+    def recording(self, *args, **kwargs):
+        messages = read(self, *args, **kwargs)
+        refs.append(weakref.ref(messages))
+        return messages
+
+    residual.forward = recording
+    try:
+        yield refs
+    finally:
+        residual.forward = read
+
+
+@contextlib.contextmanager
+def relative_logit_recompute() -> Iterator[None]:
+    """``HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE`` on in the block, which the relative bias reads at each call."""
+    previous = os.environ.get(RELATIVE_LOGIT_RECOMPUTE_KNOB)
+    os.environ[RELATIVE_LOGIT_RECOMPUTE_KNOB] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ[RELATIVE_LOGIT_RECOMPUTE_KNOB]
+        else:
+            os.environ[RELATIVE_LOGIT_RECOMPUTE_KNOB] = previous
+
+
+@contextlib.contextmanager
+def recorded_relative_logits() -> Iterator[tuple[list[weakref.ref], list[weakref.ref]]]:
+    """Weak references to the relative logits the patched bias makes in the block: those of a forward with gradients,
+    a checkpoint's recompute included, and those made again without gradients inside a backward."""
+    product = inkling2_family._relative_logits
+    made: list[weakref.ref] = []
+    remade: list[weakref.ref] = []
+
+    def recording(relative_states, proj):
+        logits = product(relative_states, proj)
+        if torch.is_grad_enabled():
+            made.append(weakref.ref(logits))
+        elif in_backward_pass():
+            remade.append(weakref.ref(logits))
+        return logits
+
+    inkling2_family._relative_logits = recording
+    try:
+        yield made, remade
+    finally:
+        inkling2_family._relative_logits = product
 
 
 def tiny_inkling2_config() -> Inkling2Config:

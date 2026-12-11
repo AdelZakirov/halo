@@ -6,7 +6,7 @@ What fusion helps with and what it does not: [GPU Training Theory → What fusio
 
 ## Expert activations are not compiled
 
-No expert activation is wrapped in `torch.compile`. Every GLU combine on the roster is a Triton kernel taking its shape-dependent and numeric arguments at runtime (`halo/kernels/fused_glu.py`): the plain SwiGLU / tanh-GELU pair, DeepSeek-V4 and GLM-5 Next's clamped SwiGLU (`GluCombine.clamped_silu`), Step-3.7 Flash's post-activation clamp (`GluCombine.clamped_silu(..., clamp_activated=True)`), and GptOss's `GluCombine.gptoss` on the loop, grouped-GEMM and ETP paths alike.
+Outside [Inkling 2's opt-in glue](#inkling-2-glue-opt-in), no expert activation is wrapped in `torch.compile`. Every GLU combine on the roster is a Triton kernel taking its shape-dependent and numeric arguments at runtime (`halo/kernels/fused_glu.py`): the plain SwiGLU / tanh-GELU pair, DeepSeek-V4 and GLM-5 Next's clamped SwiGLU (`GluCombine.clamped_silu`), Step-3.7 Flash's post-activation clamp (`GluCombine.clamped_silu(..., clamp_activated=True)`), and GptOss's `GluCombine.gptoss` on the loop, grouped-GEMM and ETP paths alike.
 
 A `torch.compile`d combine taking a bound (or `alpha`) as a Python float is re-traced as a symbolic input once the token count goes dynamic, and the inductor C++ backend then serves every later value from the first graph: a silently wrong clamp on every layer after the first.
 
@@ -19,6 +19,10 @@ The cached EP expert-weight quantize-dequantize round-trip is compiled for the p
 ## Chunked log-prob head
 
 The chunked log-prob head's tile math is compiled on CUDA, one graph per direction serving every tile, with no fallback: a compile failure raises. Its temperature, logit scale and softcap are Python floats traced as symbolic inputs, the case of [Expert activations are not compiled](#expert-activations-are-not-compiled). `tests/cpu/kernels/test_head_logprob_tiles.py` holds each new value to the eager result on the C++ backend without a recompile, and `tests/gpu/kernels/test_chunked_logprob_precision.py` does so on CUDA. What compiles a graph, and the limit of 8 per tile function: [Chunked log-probs](../training-methods/async-grpo/performance.md#chunked-log-probs).
+
+## Inkling 2 glue (opt-in)
+
+`HALO_INKLING2_COMPILE=1` compiles Inkling 2's and Inkling-2-Mini's fp32 glue module by module, the experts' softcapped SwiGLU included ([Inkling 2 → Compiled glue](../models/inkling2.md#compiled-glue)). Each compile runs in Inductor's `deterministic` mode, so a repeat of a step is bit-identical. Dynamo specializes floats (`specialize_float`), so a softcap or a clip threshold is a constant of its own graph, not the symbolic input [Expert activations are not compiled](#expert-activations-are-not-compiled) describes. That setting and the raised recompile limit (64) are dynamo's and reach every compile of the process. The kernels compile in the first steps, so a run of more than one rank refuses the variable at load. `HALO_INKLING2_FUSED_LAYERS=1` adds each decoder layer's residual sums and their casts as compiled kernels of their own ([Inkling 2 → Compiled glue](../models/inkling2.md#compiled-glue)).
 
 ## Whole-model compilation (opt-in)
 

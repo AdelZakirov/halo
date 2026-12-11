@@ -3,12 +3,16 @@ and Inkling-2-Mini, whose MoE block is a copy of Inkling 2's."""
 
 from __future__ import annotations
 
+import functools
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from halo.distributed.expert_parallel.moe_layer.frozen_banks import EPFrozenBankMixin
 from halo.distributed.expert_parallel.moe_layer.shared_experts_layer import EPGroupLimitedMoELayerBase
+from halo.kernels.softcapped_swiglu import softcapped_swiglu
+from halo.models.families.inkling2_compiled import uses_inkling2_swiglu_routing_gradient
 from halo.models.moe.family_specs import INKLING2, INKLING2_LOOP
 
 
@@ -32,9 +36,17 @@ class EPInkling2MoELayer(EPFrozenBankMixin, EPGroupLimitedMoELayerBase):
 
     def _adopt_expert_compute(self, original_layer: nn.Module, experts: nn.Module) -> None:
         """``Inkling2SoftcappedSwiGLU(gate, up)`` is the whole combine. The latch takes the bound ``forward``: assigning
-        the module would register it as a submodule and leave the class-level ``None`` latch in place."""
+        the module would register it as a submodule and leave the class-level ``None`` latch in place. Under
+        ``HALO_INKLING2_SWIGLU_ROUTING_GRADIENT`` the SwiGLU kernel also returns the routing weights' gradient, which
+        divides by each weight: the router's are positive, sigmoid scores renormalized and scaled."""
         self.act_fn = experts.act_fn
         self._fused_glu_mul = experts.act_fn.forward
+        if uses_inkling2_swiglu_routing_gradient():
+            self._routing_gradient_combine = functools.partial(
+                softcapped_swiglu,
+                gate_softcap=experts.act_fn.gate_softcap.softcap,
+                up_softcap=experts.act_fn.up_softcap.softcap,
+            )
 
 
 class EPInkling2LoopMoELayer(EPInkling2MoELayer):

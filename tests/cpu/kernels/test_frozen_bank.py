@@ -5,16 +5,27 @@ import logging
 
 import pytest
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from halo.kernels.lowp import dequant_triton, frozen_bank
-from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCK, dequantize_bank_triton, supports_fused_dequant
-from halo.kernels.lowp.frozen_bank import FrozenExpertBank, frozen_bank_grouped_mm, warm_fused_dequant_kernels
+from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCKS, dequantize_bank_triton, supports_fused_dequant
+from halo.kernels.lowp.frozen_bank import (
+    FrozenExpertBank,
+    build_frozen_banks,
+    frozen_bank_grouped_mm,
+    warm_fused_dequant_kernels,
+)
+from halo.models.moe.family_specs import INKLING2
+from tests.common.inkling2 import quantize_release_bank
 from tests.common.repo import probe_findings
 
 # e2m1 codes 0..15, low nibble first: what the Inkling 2 release, and every engine serving it, decodes.
 _E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 _NVFP4_DENOMINATOR = 448.0 * 6.0
+# The narrowest width the fused dequant takes, and one off it.
+_FUSED_K = FUSED_DEQUANT_BLOCKS[-1]
+_EAGER_K = _FUSED_K // 2
 
 
 def _random_nvfp4_bank(experts: int, n: int, k: int, seed: int = 0, *, groups: int = 0) -> FrozenExpertBank:
@@ -34,18 +45,32 @@ def _random_mxfp8_bank(experts: int, n: int, k: int, seed: int = 0) -> FrozenExp
     return FrozenExpertBank("mxfp8", data, scales)
 
 
-def _reference_nvfp4(bank: FrozenExpertBank) -> torch.Tensor:
+def _reference_nvfp4(bank: FrozenExpertBank, *, global_last: bool = False) -> torch.Tensor:
     """The release arithmetic written out: code x e4m3 block scale x the global scale of the row's expert and group
-    (group ``n // (N / G)``), rounded once to bf16."""
+    (group ``n // (N / G)``), rounded once to bf16. Block scale times global first, then the element, as ModelOpt's
+    dequantize and every engine multiply them; with ``global_last``, code times block scale first, as transformers'
+    dequantizing load does."""
     lut = torch.tensor(_E2M1)
     codes = torch.stack([bank.data & 15, bank.data >> 4], dim=-1).long().flatten(-2)
     values = lut[codes]
     block = bank.scales.float().repeat_interleave(16, dim=-1)
     per_expert = bank.global_scale.reshape(bank.num_experts, -1)
     rows = torch.arange(bank.out_features)
-    per_row = per_expert[:, rows // (bank.out_features // per_expert.shape[1])]
-    # Block scale times global first, then the element, as ModelOpt's dequantize and every engine multiply them.
-    return (values * (block * per_row[:, :, None])).to(torch.bfloat16)
+    per_row = per_expert[:, rows // (bank.out_features // per_expert.shape[1])][:, :, None]
+    if global_last:
+        return ((values * block) * per_row).to(torch.bfloat16)
+    return (values * (block * per_row)).to(torch.bfloat16)
+
+
+def _bits(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.view(torch.int16)
+
+
+def _off_bf16(amax: torch.Tensor, seed: int = 0) -> torch.Tensor:
+    """``amax`` scaled off bf16 and off a power of two, as the shipped release's is: a power-of-two global, which
+    Halo's quantizer writes, decodes alike in every order and at every amax precision."""
+    generator = torch.Generator().manual_seed(seed)
+    return amax * (1 + torch.rand(amax.shape, generator=generator) * 0.5)
 
 
 def _reference_mxfp8(bank: FrozenExpertBank) -> torch.Tensor:
@@ -107,6 +132,74 @@ def test_a_one_column_global_dequantizes_as_the_per_expert_one_bit_for_bit():
     assert torch.equal(column.dequantize_linear().view(torch.int16), bank.dequantize_linear().view(torch.int16))
 
 
+@pytest.mark.parametrize("groups", [0, 2], ids=["per-expert", "per-half"])
+def test_a_global_last_bank_dequantizes_as_transformers_load(groups):
+    """``global_scale_last`` multiplies a code by its block scale, exactly, and then by the global, as transformers'
+    dequantizing load does. Over a global of a bf16 amax and the release's denominator, as that load reads them, the
+    release order rounds some elements another way: few such globals do, so the bank holds 256 of them or more."""
+    random = _random_nvfp4_bank(experts=256, n=8, k=64, groups=groups)
+    amax = (random.global_scale * _NVFP4_DENOMINATOR).to(torch.bfloat16).float()
+    plain = FrozenExpertBank("nvfp4", random.data, random.scales, amax / _NVFP4_DENOMINATOR)
+    bank = FrozenExpertBank("nvfp4", plain.data, plain.scales, plain.global_scale, global_scale_last=True)
+    expected = _reference_nvfp4(plain, global_last=True)
+    assert not torch.equal(_bits(expected), _bits(_reference_nvfp4(plain))), "premise: the orders round apart"
+    assert torch.equal(_bits(bank.dequantize_linear()), _bits(expected))
+    assert torch.equal(_bits(bank.dequantize_linear(3, 7)), _bits(expected[3:7]))
+
+
+def _packed_container(weights: dict[str, torch.Tensor], quant_format: str) -> nn.Module:
+    """An expert container as the frozen loader fills it from an Inkling 2 release: each slot's packed data and block
+    scales, and NVFP4's fp32 amax over its denominator."""
+    container = nn.Module()
+    for slot in INKLING2.frozen_expert_slots:
+        _bank, stored = quantize_release_bank(weights[slot.weight], quant_format)
+        container.register_buffer(slot.weight, stored[""])
+        container.register_buffer(slot.scale, stored["_scale"])
+        if quant_format == "nvfp4":
+            container.register_buffer(slot.global_scale, _off_bf16(stored["_amax"]))
+            container.register_buffer(slot.global_denominator, stored["_outer_scale_denominator"])
+    return container
+
+
+def _expert_weights(seed: int = 0) -> dict[str, torch.Tensor]:
+    generator = torch.Generator().manual_seed(seed)
+    shapes = {"gate_up_proj": (4, 2 * 64, 128), "down_proj": (4, 128, 64)}
+    return {name: torch.randn(shape, generator=generator) * 0.05 for name, shape in shapes.items()}
+
+
+def test_banks_built_for_a_transformers_load_decode_its_bf16_amax_global_last():
+    """Built for transformers' bf16 load, an NVFP4 bank takes the amax and denominator at bf16 and multiplies the
+    global last, as that load decodes; built for the release, the stored fp32 amax, which here differs at bf16."""
+    container = _packed_container(_expert_weights(), "nvfp4")
+    for slot in INKLING2.frozen_expert_slots:
+        amax = container._buffers[slot.global_scale]
+        assert not torch.equal(amax.to(torch.bfloat16).float(), amax), "premise: the stored amax is not bf16"
+    slots = INKLING2.frozen_expert_slots
+    release = build_frozen_banks(container, slots, 1, 3, already_sharded=False)
+    loaded = build_frozen_banks(container, slots, 1, 3, already_sharded=False, transformers_load_dtype=torch.bfloat16)
+    for slot in slots:
+        amax = container._buffers[slot.global_scale][1:3]
+        denominator = container._buffers[slot.global_denominator]
+        assert not release[slot.weight].global_scale_last
+        assert torch.equal(release[slot.weight].global_scale, amax.float() / denominator.float())
+        bank = loaded[slot.weight]
+        assert bank.global_scale_last
+        bf16_global = amax.to(torch.bfloat16).float() / denominator.to(torch.bfloat16).float()
+        assert torch.equal(bank.global_scale, bf16_global)
+        written_out = FrozenExpertBank("nvfp4", bank.data, bank.scales, bf16_global)
+        assert torch.equal(_bits(bank.dequantize_linear()), _bits(_reference_nvfp4(written_out, global_last=True)))
+
+
+def test_an_mxfp8_bank_built_for_a_transformers_load_has_no_global_to_order():
+    container = _packed_container(_expert_weights(), "mxfp8")
+    banks = build_frozen_banks(
+        container, INKLING2.frozen_expert_slots, 0, 4, already_sharded=False, transformers_load_dtype=torch.bfloat16
+    )
+    for bank in banks.values():
+        assert bank.quant_format == "mxfp8" and bank.global_scale is None and not bank.global_scale_last
+        torch.testing.assert_close(bank.dequantize_linear(), _reference_mxfp8(bank), rtol=0, atol=0)
+
+
 def test_mxfp8_dequantization_matches_the_release_arithmetic():
     bank = _random_mxfp8_bank(experts=5, n=8, k=96)
     torch.testing.assert_close(bank.dequantize_linear(), _reference_mxfp8(bank), rtol=0, atol=0)
@@ -143,6 +236,7 @@ def test_chunked_dequantization_equals_one_pass():
         lambda: FrozenExpertBank(
             "nvfp4", torch.zeros(2, 4, 16, dtype=torch.uint8), torch.zeros(2, 4, 2), torch.ones(2, 2, 1)
         ),
+        lambda: FrozenExpertBank("mxfp8", torch.zeros(2, 4, 32), torch.zeros(2, 4, 1), global_scale_last=True),
     ],
     ids=[
         "nvfp4-no-global",
@@ -154,6 +248,7 @@ def test_chunked_dequantization_equals_one_pass():
         "no-groups",
         "grouped-global-count",
         "global-rank-3",
+        "mxfp8-global-last",
     ],
 )
 def test_malformed_banks_are_refused(bad):
@@ -168,7 +263,13 @@ class _CudaTensor(torch.Tensor):
 
 
 def _on_fake_cuda(bank: FrozenExpertBank) -> FrozenExpertBank:
-    return FrozenExpertBank(bank.quant_format, bank.data.as_subclass(_CudaTensor), bank.scales, bank.global_scale)
+    return FrozenExpertBank(
+        bank.quant_format,
+        bank.data.as_subclass(_CudaTensor),
+        bank.scales,
+        bank.global_scale,
+        global_scale_last=bank.global_scale_last,
+    )
 
 
 @pytest.fixture
@@ -176,9 +277,11 @@ def fused_launches(monkeypatch):
     """The fused kernel replaced by a recorder of its arguments, which answers with the eager dequantization."""
     launches = []
 
-    def record(data, scales, global_scale, quant_format):
-        launches.append((data, scales, global_scale, quant_format))
-        plain = FrozenExpertBank(quant_format, data.as_subclass(torch.Tensor), scales, global_scale)
+    def record(data, scales, global_scale, quant_format, *, global_scale_last=False):
+        launches.append((data, scales, global_scale, quant_format, global_scale_last))
+        plain = FrozenExpertBank(
+            quant_format, data.as_subclass(torch.Tensor), scales, global_scale, global_scale_last=global_scale_last
+        )
         return plain.dequantize_linear()
 
     monkeypatch.setattr(frozen_bank, "dequantize_bank_triton", record)
@@ -188,11 +291,12 @@ def fused_launches(monkeypatch):
 @pytest.mark.parametrize(
     ("on_cuda", "in_features", "expected"),
     [
-        (True, FUSED_DEQUANT_BLOCK, True),
-        (True, 18 * FUSED_DEQUANT_BLOCK, True),
-        (True, FUSED_DEQUANT_BLOCK // 2, False),
-        (True, FUSED_DEQUANT_BLOCK + 32, False),
-        (False, FUSED_DEQUANT_BLOCK, False),
+        (True, _FUSED_K, True),
+        (True, 9 * _FUSED_K, True),  # Inkling 2's expert width
+        (True, 18 * 256, True),
+        (True, _EAGER_K, False),
+        (True, _FUSED_K + 32, False),
+        (False, _FUSED_K, False),
     ],
 )
 def test_the_fused_dequant_takes_cuda_banks_at_a_multiple_of_its_block(on_cuda, in_features, expected):
@@ -200,12 +304,12 @@ def test_the_fused_dequant_takes_cuda_banks_at_a_multiple_of_its_block(on_cuda, 
     assert supports_fused_dequant(data.as_subclass(_CudaTensor) if on_cuda else data, in_features) is expected
 
 
-@pytest.mark.parametrize("in_features", [FUSED_DEQUANT_BLOCK, FUSED_DEQUANT_BLOCK // 2])
+@pytest.mark.parametrize("in_features", [_FUSED_K, _EAGER_K])
 def test_the_fused_launcher_refuses_a_bank_its_predicate_rejects(in_features):
     """A CPU bank at the fused width is refused by the same rule the bank dispatches on, before any launch."""
     bank = _random_nvfp4_bank(experts=2, n=2, k=in_features)
     assert not supports_fused_dequant(bank.data, bank.in_features)
-    with pytest.raises(ValueError, match=f"multiple of {FUSED_DEQUANT_BLOCK}"):
+    with pytest.raises(ValueError, match=f"multiple of {_FUSED_K}"):
         dequantize_bank_triton(bank.data, bank.scales, bank.global_scale, "nvfp4")
 
 
@@ -213,18 +317,25 @@ def _random_per_half_nvfp4_bank(experts: int, n: int, k: int) -> FrozenExpertBan
     return _random_nvfp4_bank(experts, n, k, groups=2)
 
 
+def _random_global_last_nvfp4_bank(experts: int, n: int, k: int) -> FrozenExpertBank:
+    plain = _random_nvfp4_bank(experts, n, k)
+    return FrozenExpertBank("nvfp4", plain.data, plain.scales, plain.global_scale, global_scale_last=True)
+
+
 @pytest.mark.parametrize(
     "make_bank",
-    [_random_nvfp4_bank, _random_per_half_nvfp4_bank, _random_mxfp8_bank],
-    ids=["nvfp4", "nvfp4-per-half", "mxfp8"],
+    [_random_nvfp4_bank, _random_per_half_nvfp4_bank, _random_global_last_nvfp4_bank, _random_mxfp8_bank],
+    ids=["nvfp4", "nvfp4-per-half", "nvfp4-global-last", "mxfp8"],
 )
 def test_a_cuda_bank_hands_the_fused_kernel_its_expert_slices(make_bank, fused_launches):
-    """Experts ``[2, 5)`` reach the kernel with their own rows of data, block scales and global scale."""
-    plain = make_bank(6, 4, FUSED_DEQUANT_BLOCK)
+    """Experts ``[2, 5)`` reach the kernel with their own rows of data, block scales and global scale, and the bank's
+    order of the global."""
+    plain = make_bank(6, 4, _FUSED_K)
     bank = _on_fake_cuda(plain)
     out = bank.dequantize_linear(2, 5)
-    ((data, scales, global_scale, quant_format),) = fused_launches
+    ((data, scales, global_scale, quant_format, global_scale_last),) = fused_launches
     assert quant_format == plain.quant_format
+    assert global_scale_last is plain.global_scale_last
     for launched, stored in ((data.as_subclass(torch.Tensor), plain.data), (scales, plain.scales)):
         assert torch.equal(launched.view(torch.uint8), stored[2:5].view(torch.uint8))
         assert not torch.equal(stored[2:5].view(torch.uint8), stored[:3].view(torch.uint8))
@@ -238,7 +349,7 @@ def test_a_cuda_bank_hands_the_fused_kernel_its_expert_slices(make_bank, fused_l
 
 def test_a_cuda_bank_off_the_fused_width_warns_once_and_dequantizes_eagerly(fused_launches, caplog, monkeypatch):
     monkeypatch.setattr(frozen_bank, "_eager_cuda_banks_warned", set())
-    plain = _random_nvfp4_bank(experts=3, n=4, k=FUSED_DEQUANT_BLOCK // 2)
+    plain = _random_nvfp4_bank(experts=3, n=4, k=_EAGER_K)
     bank = _on_fake_cuda(plain)
     with caplog.at_level(logging.WARNING, logger=frozen_bank.__name__):
         first = bank.dequantize_linear()
@@ -246,13 +357,13 @@ def test_a_cuda_bank_off_the_fused_width_warns_once_and_dequantizes_eagerly(fuse
     assert not fused_launches
     torch.testing.assert_close(first, _reference_nvfp4(plain), rtol=0, atol=0)
     (record,) = caplog.records
-    assert f"K={FUSED_DEQUANT_BLOCK // 2}" in record.getMessage()
-    assert f"multiple of {FUSED_DEQUANT_BLOCK}" in record.getMessage()
+    assert f"K={_EAGER_K}" in record.getMessage()
+    assert f"multiple of {_FUSED_K}" in record.getMessage()
 
 
 def test_a_cpu_bank_takes_the_eager_path_without_a_warning(fused_launches, caplog, monkeypatch):
     monkeypatch.setattr(frozen_bank, "_eager_cuda_banks_warned", set())
-    bank = _random_nvfp4_bank(experts=2, n=4, k=FUSED_DEQUANT_BLOCK // 2)
+    bank = _random_nvfp4_bank(experts=2, n=4, k=_EAGER_K)
     with caplog.at_level(logging.WARNING, logger=frozen_bank.__name__):
         bank.dequantize_linear()
     assert not fused_launches and not caplog.records
@@ -261,19 +372,19 @@ def test_a_cpu_bank_takes_the_eager_path_without_a_warning(fused_launches, caplo
 def test_the_warm_up_launches_one_expert_per_format_and_width(fused_launches):
     """Two layers' banks of one format and width share a binary, so the second launches nothing; an eager bank (CPU,
     or off the fused width) launches nothing either."""
-    wide, narrow = 2 * FUSED_DEQUANT_BLOCK, FUSED_DEQUANT_BLOCK
+    wide, narrow = 2 * _FUSED_K, _FUSED_K
     banks = [
         _on_fake_cuda(_random_nvfp4_bank(3, 2, wide)),
         _on_fake_cuda(_random_nvfp4_bank(3, 2, narrow)),
         _on_fake_cuda(_random_nvfp4_bank(3, 2, wide, seed=1)),
         _on_fake_cuda(_random_mxfp8_bank(3, 2, narrow)),
         _random_mxfp8_bank(3, 2, wide),
-        _on_fake_cuda(_random_mxfp8_bank(3, 2, FUSED_DEQUANT_BLOCK // 2)),
+        _on_fake_cuda(_random_mxfp8_bank(3, 2, _EAGER_K)),
     ]
     warm_fused_dequant_kernels(iter(banks))
     launched = [
         (quant_format, data.shape[0], data.shape[2] * (2 if quant_format == "nvfp4" else 1))
-        for data, _scales, _global_scale, quant_format in fused_launches
+        for data, _scales, _global_scale, quant_format, _global_scale_last in fused_launches
     ]
     assert launched == [("nvfp4", 1, wide), ("nvfp4", 1, narrow), ("mxfp8", 1, narrow)]
 

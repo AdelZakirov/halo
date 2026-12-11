@@ -129,7 +129,8 @@ _steps_advance_cached_weight_versions = False
 class BlockScaledTensor:
     """``data`` holds ``float8_e4m3fn`` elements, or two ``e2m1`` nibbles per byte when ``packed``; ``scales`` one
     entry per block along ``axis``, an ``e8m0`` biased exponent when ``pow2_scale`` (MX) and an ``e4m3`` value
-    otherwise (NVFP4). An element is ``code x scales x global_scale``; ``global_scale`` is None for MX."""
+    otherwise (NVFP4). An element is ``code x (scales x global_scale)``, or ``(code x scales) x global_scale`` with
+    ``global_scale_last``, as transformers' dequantizing load multiplies them; ``global_scale`` is None for MX."""
 
     data: torch.Tensor
     scales: torch.Tensor
@@ -138,6 +139,7 @@ class BlockScaledTensor:
     packed: bool
     pow2_scale: bool
     global_scale: torch.Tensor | None = None
+    global_scale_last: bool = False
 
 
 @functools.cache
@@ -308,10 +310,12 @@ def dequantize(q: BlockScaledTensor) -> torch.Tensor:
     else:
         elems = work.float()
     scale_f = _e8m0_to_float(scales) if q.pow2_scale else scales.float()
-    if q.global_scale is not None:
+    if q.global_scale is not None and not q.global_scale_last:
         scale_f = scale_f * q.global_scale
     lead, k = elems.shape[:-1], elems.shape[-1]
     out = (elems.reshape(*lead, k // q.block_size, q.block_size) * scale_f.unsqueeze(-1)).reshape(*lead, k)
+    if q.global_scale is not None and q.global_scale_last:
+        out = out * q.global_scale
     return _restore_axis(out, axis, q.data.ndim).to(torch.bfloat16)
 
 

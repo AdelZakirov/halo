@@ -88,10 +88,34 @@ the default.
   - `HALO_DSA_MATMUL=0`: the DSA layers of GLM-5 Next, which go back to stock SDPA.
   - `HALO_QSA_KERNEL=off`: the QSA layers of Qwen3.8-Flash-Next, which go back
     to tiled SDPA.
+  - `HALO_RELATIVE_LOGIT_KERNEL=off`: the attention of Inkling 2 and Inkling-2-Mini on
+    Hopper, which goes back to FlexAttention.
+  - `HALO_RELATIVE_LOGIT_FLASH_FORWARD` unset, if you set it: that attention's forward on
+    FlashAttention 4, which goes back to the Triton kernel.
   - `HALO_GATED_RESIDUAL_KERNELS=0`: the gated residuals of Qwen3.8-Flash-Next.
   - `HALO_FLEX_SLIDING=0` on every rank: FlexAttention on SDPA runs of
     sliding-window models such as Gemma 4 and Step-3.7. A `full_determinism`
     run of such a model on more than one GPU needs it too.
+- **Inkling 2 short of memory under gradient checkpointing:** `HALO_RELATIVE_LOGIT_REPLAY=0`
+  recomputes each checkpointed layer's attention instead of keeping its output from the
+  forward, about 6 KiB a token at Inkling-2-Mini's heads.
+- **Inkling 2 short of memory with layers left unchecked:** `HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE=1`
+  makes each attention call's relative logits again for its backward instead of keeping them from
+  the forward, about 48 KiB a token per call at Inkling-2-Mini's heads, for one small matrix
+  product per call. The gradients stay bit for bit. With `HALO_GRADIENT_CHECKPOINTING_PLAN=auto`
+  the plan turns it off when every layer it unchecks fits with the logits kept, so a short row
+  pays nothing for it.
+- **Inkling 2 short of memory on its experts:** `HALO_INKLING2_SWIGLU_ROUTING_GRADIENT=1`, with
+  `HALO_INKLING2_SWIGLU_KERNEL=1`, takes the routing weights' gradient from the experts' SwiGLU
+  kernel, so no MoE call keeps its experts' output for the backward: about 36 KiB a token per call
+  at Inkling-2-Mini's width. The first step's loss stays bit for bit. The routing weights' gradient
+  rounds differently, and through the router so do the gradients before each MoE block, so later
+  losses differ by rounding. Expert TP and low-precision experts refuse it.
+- **Inkling 2 on Hopper, long rows that must repeat bit for bit without deterministic
+  algorithms:** `HALO_RELATIVE_LOGIT_FAR_KEYS=0` keeps each full-attention layer on the
+  relative-logit kernel. By default the keys past the relative extent of a long
+  single-document row run on FlashAttention 3, whose backward repeats exactly only
+  under torch's deterministic algorithms.
 - **A weight sync that raises naming `HALO_WEIGHT_SYNC_CHUNK_MB`:** set it above the
   held size the message states, as Step-3.7 Flash needs under `fp32_non_ep_params`
   (`1536`).

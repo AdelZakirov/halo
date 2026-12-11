@@ -9,8 +9,9 @@ import triton.language as tl
 from halo.kernels.lowp.fake_quant_triton import mul_rn, pow2
 from halo.kernels.lowp.quantization import E8M0_BIAS, E8M0_NAN
 
-# Output elements per program: a multiple of both formats' block sizes (16, 32) that divides 2304 and 4608.
-FUSED_DEQUANT_BLOCK = 256
+# Output elements per program, the first that divides ``K``: multiples of both formats' block sizes (16, 32), the
+# larger dividing 2304 and 4608 and the smaller Inkling 2's expert width, 1152.
+FUSED_DEQUANT_BLOCKS = (256, 128)
 # A kernel reads a module-level value only as a constexpr.
 _E8M0_BIAS = tl.constexpr(E8M0_BIAS)
 _E8M0_NAN = tl.constexpr(E8M0_NAN)
@@ -31,18 +32,30 @@ def _e2m1(code):
 # neither compiles another.
 @triton.jit(do_not_specialize=["rows_per_scale"], do_not_specialize_on_alignment=["global_ptr"])
 def _nvfp4_bank_kernel(
-    data_ptr, scales_ptr, global_ptr, out_ptr, rows_per_scale, K: tl.constexpr, BLOCK_K: tl.constexpr
+    data_ptr,
+    scales_ptr,
+    global_ptr,
+    out_ptr,
+    rows_per_scale,
+    K: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    GLOBAL_LAST: tl.constexpr,
 ):
     """Row ``row`` of ``[E * N, K]``, columns ``[col0, col0 + BLOCK_K)``: low nibble first, a fp8 scale per 16
-    elements times the fp32 global scale of the row's group (``rows_per_scale`` rows each, contiguous ``[E, G]``),
-    as eager multiplies them."""
+    elements and the fp32 global scale of the row's group (``rows_per_scale`` rows each, contiguous ``[E, G]``),
+    multiplied in the order eager multiplies them under ``GLOBAL_LAST``."""
     row = tl.program_id(0).to(tl.int64)
     col0 = tl.program_id(1) * BLOCK_K
     packed = tl.load(data_ptr + row * (K // 2) + col0 // 2 + tl.arange(0, BLOCK_K // 2)).to(tl.int32)
     elements = tl.reshape(tl.join(_e2m1(packed & 0x0F), _e2m1(packed >> 4)), [BLOCK_K // 16, 16])
     scales = tl.load(scales_ptr + row * (K // 16) + col0 // 16 + tl.arange(0, BLOCK_K // 16)).to(tl.float32)
-    scales = mul_rn(scales, tl.load(global_ptr + row // rows_per_scale))
-    out = tl.reshape(mul_rn(elements, scales[:, None]), [BLOCK_K])
+    global_scale = tl.load(global_ptr + row // rows_per_scale)
+    if GLOBAL_LAST:
+        # A code times its e4m3 scale is exact in fp32, so the global's multiply is the one rounding.
+        out = mul_rn(mul_rn(elements, scales[:, None]), global_scale)
+    else:
+        out = mul_rn(elements, mul_rn(scales, global_scale)[:, None])
+    out = tl.reshape(out, [BLOCK_K])
     tl.store(out_ptr + row * K + col0 + tl.arange(0, BLOCK_K), out.to(tl.bfloat16))
 
 
@@ -61,25 +74,31 @@ def _mxfp8_bank_kernel(data_ptr, scales_ptr, out_ptr, K: tl.constexpr, BLOCK_K: 
 
 def supports_fused_dequant(data: torch.Tensor, in_features: int) -> bool:
     """Whether :func:`dequantize_bank_triton` takes a bank of packed ``data`` and ``in_features`` (``K``) columns:
-    on CUDA, at ``K`` a multiple of :data:`FUSED_DEQUANT_BLOCK`."""
-    return data.is_cuda and in_features % FUSED_DEQUANT_BLOCK == 0
+    on CUDA, at ``K`` a multiple of a block in :data:`FUSED_DEQUANT_BLOCKS`."""
+    return data.is_cuda and in_features % FUSED_DEQUANT_BLOCKS[-1] == 0
 
 
 def dequantize_bank_triton(
-    data: torch.Tensor, scales: torch.Tensor, global_scale: torch.Tensor | None, quant_format: str
+    data: torch.Tensor,
+    scales: torch.Tensor,
+    global_scale: torch.Tensor | None,
+    quant_format: str,
+    *,
+    global_scale_last: bool = False,
 ) -> torch.Tensor:
     """bf16 ``[E, N, K]`` of a bank's contiguous CUDA ``data`` (``[E, N, K/2]`` nibbles or ``[E, N, K]`` e4m3) and
     ``scales`` (one per block along ``K``); NVFP4 takes its ``global_scale``, ``[E]`` or ``[E, G]`` over ``G`` equal
-    row groups. Raises off :func:`supports_fused_dequant`."""
+    row groups, multiplied last with ``global_scale_last``. Raises off :func:`supports_fused_dequant`."""
     num_experts, rows_per_expert = data.shape[:2]
     in_features = data.shape[2] * (2 if quant_format == "nvfp4" else 1)
     if not supports_fused_dequant(data, in_features):
         raise ValueError(
-            f"the fused dequant takes a CUDA bank at K a multiple of {FUSED_DEQUANT_BLOCK}, got K={in_features} on "
-            f"{data.device}"
+            f"the fused dequant takes a CUDA bank at K a multiple of {FUSED_DEQUANT_BLOCKS[-1]}, got K={in_features} "
+            f"on {data.device}"
         )
+    block = next(block for block in FUSED_DEQUANT_BLOCKS if in_features % block == 0)
     out = torch.empty((num_experts, rows_per_expert, in_features), dtype=torch.bfloat16, device=data.device)
-    grid = (num_experts * rows_per_expert, in_features // FUSED_DEQUANT_BLOCK)
+    grid = (num_experts * rows_per_expert, in_features // block)
     if quant_format == "nvfp4":
         scale_groups = global_scale.shape[1] if global_scale.dim() == 2 else 1
         _nvfp4_bank_kernel[grid](
@@ -89,10 +108,9 @@ def dequantize_bank_triton(
             out,
             rows_per_expert // scale_groups,
             K=in_features,
-            BLOCK_K=FUSED_DEQUANT_BLOCK,
+            BLOCK_K=block,
+            GLOBAL_LAST=global_scale_last,
         )
     else:
-        _mxfp8_bank_kernel[grid](
-            data.contiguous(), scales.contiguous(), out, K=in_features, BLOCK_K=FUSED_DEQUANT_BLOCK
-        )
+        _mxfp8_bank_kernel[grid](data.contiguous(), scales.contiguous(), out, K=in_features, BLOCK_K=block)
     return out

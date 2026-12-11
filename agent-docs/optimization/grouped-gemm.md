@@ -77,7 +77,7 @@ On that data gpt-oss-20b `ep8` runs 16,574 tok/s/GPU at s4096 b4 and 16,618 at s
 
 The per-expert loop (`use_grouped_gemm: false`) does not use it: it gathers each expert's tokens with `index_select` and scatters the weighted outputs back with a bf16 atomic `index_add_`. At `ep_size > 1` it sizes each expert's slot read off the dispatch's receive count, so it does not sync the host either.
 
-Both reductions run as one Triton kernel (`halo/kernels/moe_permute.py`) that walks `inv_map` per output row and accumulates in fp32, so no `[recv_N, top_k, H]` transient or padded copy exists. The grouped path folds the routing-weight multiply into the unpermute (`MoEWeightedUnpermute`), and its backward writes the expert-output gradient and the routing-weight gradient in one pass. Routing weights that need no gradient leave the expert outputs unsaved, since only the routing-weight gradient reads them. The fused `[gate | up]` GLU output is read in place by the packed GLU kernel (`GluCombine.packed` in `halo/kernels/fused_glu.py`), whose backward writes one `[..., 2M]` gradient.
+Both reductions run as one Triton kernel (`halo/kernels/moe_permute.py`) that walks `inv_map` per output row and accumulates in fp32, so no `[recv_N, top_k, H]` transient or padded copy exists. The grouped path folds the routing-weight multiply into the unpermute (`MoEWeightedUnpermute`), and its backward writes the expert-output gradient and the routing-weight gradient in one pass. Routing weights that need no gradient leave the expert outputs unsaved, since only the routing-weight gradient reads them. A family whose GLU backward can return that gradient latches it as `_routing_gradient_combine`, and the unpermute then takes the weights detached and holds no expert output: Inkling 2's SwiGLU kernel under `HALO_INKLING2_SWIGLU_ROUTING_GRADIENT` ([Inkling 2 → Compiled glue](../models/inkling2.md#compiled-glue)). The fused `[gate | up]` GLU output is read in place by the packed GLU kernel (`GluCombine.packed` in `halo/kernels/fused_glu.py`), whose backward writes one `[..., 2M]` gradient.
 
 The Qwen3.6 table is a same-session A/B of `index_add_` against the atomic-free permute in its padded-gather form (the `halo_padded_gather` baseline below), on Qwen3.6-35B-A3B at `ep8`; compare within it only. Tuned absolute figures are in [Throughput Benchmarks](throughput-benchmarks.md#ep-scaling-seq-4096).
 
@@ -125,6 +125,23 @@ A zero-row gradient takes a fresh `torch.empty` instead of `.contiguous()`: at `
 On compute capability 9.x and 10.x, torch's bf16 grouped GEMM runs a CUTLASS kernel per operand layout at one of two tiles (`<pytorch>/aten/src/ATen/native/cuda/GroupMM.cu`); the forward, the input gradient and the weight gradient each have their own kernel. It takes the small tile where the rows per group or the output width is 128 or fewer, and the large one past both. On SM10x those are a 1-SM 128×256 tile and a 2-SM 256×256 one, on SM90 a ping-pong 64×128 and a cooperative 128×256.
 
 For the forward and the input gradient the rows per group are the received rows over the local expert count (their mean, not any one expert's), which change with every receive: under EP with the routing, at `ep_size` 1 with the micro-batch's token count. The weight gradient is ragged along its contraction, so its tile follows the weight's shape alone. Other dtypes and other architectures take a per-group matmul loop that reads the offsets back to the host. CUDA loads a kernel on its first launch, so the EP warm-up runs the expert FFN on both sides of the switch before the first dispatch ([Expert Parallelism](../parallelism/expert-parallelism.md#kernels)).
+
+### Halo's Triton kernel on Hopper
+
+`HALO_GROUPED_MM_TRITON=1` runs on SM90, on Halo's own kernel (`halo/kernels/grouped_mm_triton.py`), the forward and input-gradient calls torch would run on its small tile: 128 or fewer rows per group on average. Every other call, and the weight gradient, stays on torch. torch sizes one tile for all groups from their mean, so a group holding several times the mean is covered by programs sized for the mean. Halo's kernel reads the group ends on the device, gives each group as many chunks of up to 128 rows as its own rows need and loads both operands through TMA descriptors. A program reads each weight tile once and multiplies it with both 64-row blocks of its chunk; a chunk of 64 rows or fewer runs a loop of its own with one block. Each further chunk of a group reads the group's weights again, from L2, which is what limits the calls whose rows sit on a few experts. Its output equals torch's bit for bit at Inkling-2-Mini's expert shapes in both weight layouts (`tests/gpu/kernels/test_grouped_mm_triton.py`).
+
+The gain depends on the card. Replaying the expert GEMMs Inkling-2-Mini ran on its kit row, where the fullest expert of a call holds a median 8.5 times the mean rows, torch's forward and input-gradient time over the kernel's was:
+
+| Tokens per step | Mean rows per expert | One H100 NVL | One H200 NVL |
+|---|---|---|---|
+| 1,024 | 64 | 1.60 | 1.46 |
+| 2,048 | 128 | 1.59 | 1.46 |
+| 4,096 | 256 | 1.65 | 1.38 |
+| 8,192 | 512 | 1.30 | 1.22 |
+
+The 8,192-token row replays the 4,096-token routing twice over. The kernel stops where torch's large tile starts: no kit run has measured it on calls past a mean of 128 rows. Taking only those calls also keeps the EP warm-up whole: one row per expert compiles every Triton binary, and 129 loads torch's large tile.
+
+It takes bf16 operands with `K` a multiple of 64 and `N` of 128, weights as a contiguous `[E, K, N]` or the transposed view of a contiguous `[E, N, K]`, int32 group ends, at most 1,024 groups, and operands and offsets at 16-byte alignment. It compiles one binary per weight shape and layout and none per row count. Before encoding its descriptors it makes the device's primary context current, as Triton's launch does, since autograd's device thread holds none until a runtime call binds one.
 
 ### Detection and disabling
 
