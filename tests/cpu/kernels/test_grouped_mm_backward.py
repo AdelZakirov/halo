@@ -46,5 +46,23 @@ def test_int64_offsets_are_normalized_and_grads_keep_input_dtype():
     assert mat_b.grad is not None and mat_b.grad.dtype == torch.bfloat16
 
 
+@pytest.mark.parametrize("frozen", ["mat_a", "mat_b"])
+def test_a_frozen_operand_saves_only_what_the_other_gradient_reads(frozen):
+    """A frozen weight leaves the activation unsaved and a frozen activation the weight, with the trained operand's
+    gradient unchanged against both trained."""
+    mat_a, mat_b, offs = _inputs()
+    grouped_mm(mat_a, mat_b, offs=offs).float().sum().backward()
+    expected = {"mat_a": mat_a.grad, "mat_b": mat_b.grad}
+    operands = {"mat_a": mat_a.detach().clone(), "mat_b": mat_b.detach().clone()}
+    trained = "mat_b" if frozen == "mat_a" else "mat_a"
+    operands[trained].requires_grad_()
+
+    out = grouped_mm(operands["mat_a"], operands["mat_b"], offs=offs)
+    saved_a, saved_b, _ = out.grad_fn.saved_tensors
+    assert (saved_a is None) == (frozen == "mat_b") and (saved_b is None) == (frozen == "mat_a")
+    out.float().sum().backward()
+    assert torch.equal(operands[trained].grad, expected[trained])
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

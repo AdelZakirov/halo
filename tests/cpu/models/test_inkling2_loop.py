@@ -32,6 +32,7 @@ from halo.models.families.inkling2 import (
     UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD,
     _block_attention_residual_forward,
     _message_attention_residual_forward,
+    _message_source_forward,
     _router_forward,
     apply_inkling2_patches,
 )
@@ -84,7 +85,8 @@ def test_the_family_claims_minis_spellings_and_block():
 def test_the_patches_reach_minis_copies():
     assert loop_modeling.Inkling2LoopTopKRouter.forward is _router_forward
     assert loop_modeling.Inkling2LoopBlockAttentionResidual.forward is _block_attention_residual_forward
-    assert loop_modeling.Inkling2LoopMessageAttentionResidual.forward is _message_attention_residual_forward
+    assert loop_modeling.Inkling2LoopMessageAttentionResidual.forward is _message_source_forward
+    assert loop_modeling.Inkling2LoopMessageAttentionResidual.read_messages is _message_attention_residual_forward
     assert loop_modeling.get_relative_distance is not UPSTREAM_LOOP_GET_RELATIVE_DISTANCE
 
 
@@ -105,6 +107,69 @@ def test_the_message_residual_matches_upstreams_attention():
         patched = _message_attention_residual_forward(module, block_states, partial, loop_layer)
         assert patched.shape == (2, 5, 4, hidden)
         torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
+
+
+def _messages_outside_the_layers(monkeypatch) -> None:
+    """Upstream's placement as the reference: the backbone reads each layer's ``[..., 4, hidden]`` messages and hands
+    them to the layer, whose read stacks the two parts it is handed back into them."""
+    residual = loop_modeling.Inkling2LoopMessageAttentionResidual
+    monkeypatch.setattr(residual, "forward", _message_attention_residual_forward)
+    monkeypatch.setattr(residual, "read_messages", lambda _, head, last, __: torch.cat([head, last[..., None, :]], -2))
+
+
+def _checkpointed(checkpointing: str | None):
+    model = _tiny()
+    if checkpointing is not None:
+        reentrant = checkpointing == "reentrant"
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": reentrant})
+    return model
+
+
+@pytest.mark.parametrize("checkpointing", [None, "reentrant", "non-reentrant"])
+def test_reading_the_messages_inside_each_layer_keeps_the_step(monkeypatch, checkpointing):
+    """The loss and every gradient match upstream's placement bit for bit, the message queries' included."""
+
+    def step():
+        model = _checkpointed(checkpointing)
+        loss = model(input_ids=_input_ids(), labels=_input_ids()).loss
+        loss.backward()
+        return loss.detach(), {name: param.grad for name, param in model.named_parameters() if param.grad is not None}
+
+    loss, grads = step()
+    with monkeypatch.context() as reference:
+        _messages_outside_the_layers(reference)
+        expected_loss, expected_grads = step()
+    assert torch.equal(loss, expected_loss)
+    assert grads.keys() == expected_grads.keys()
+    assert any(name.endswith("message_input.query") for name in grads)
+    for name, grad in grads.items():
+        assert torch.equal(grad, expected_grads[name]), name
+
+
+def _saved_bytes(model) -> int:
+    """Bytes of the distinct storages autograd keeps for the backward of one forward."""
+    storages = {}
+
+    def pack(tensor):
+        storage = tensor.untyped_storage()
+        storages[storage.data_ptr()] = storage.nbytes()
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        model(input_ids=_input_ids(), labels=_input_ids())
+    return sum(storages.values())
+
+
+def test_a_checkpointed_forward_keeps_no_layers_messages(monkeypatch):
+    """Under reentrant checkpointing the backbone's read kept each later-pass call's fp32 messages and its own graph;
+    read inside the layers, a pass keeps one stack of its blocks for all of them."""
+    kept = _saved_bytes(_checkpointed("reentrant"))
+    with monkeypatch.context() as reference:
+        _messages_outside_the_layers(reference)
+        upstream_kept = _saved_bytes(_checkpointed("reentrant"))
+    later_calls = (PASSES - 1) * (END - START)
+    messages = BATCH * SEQ * 4 * TINY_INKLING2_LOOP_TEXT["hidden_size"] * torch.float32.itemsize
+    assert kept < upstream_kept - later_calls * messages, (kept, upstream_kept)
 
 
 def _count_block_calls(model) -> dict[int, int]:

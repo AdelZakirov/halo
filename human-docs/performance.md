@@ -63,7 +63,7 @@ Set these per run:
   parallelism. It is the largest effect on MoE.
 - **`gradient_checkpointing: false`** when the activations fit, at much higher
   peak memory. At equal batch that is faster, but the largest batch that fits
-  with checkpointing on can beat the largest that fits with it off. On packed SFT rows keep it on and set
+  with checkpointing on can beat the largest that fits with it off. On SFT rows packed or all one length keep it on and set
   `gradient_checkpointing_plan: auto` instead: it measures step 2 and
   checkpoints only the layers the memory needs ([Callbacks](../agent-docs/training-methods/callbacks.md#gradientcheckpointingplancallback) ↗).
 - **`packing: true`** on a corpus of short rows; `padding_free: true` gains

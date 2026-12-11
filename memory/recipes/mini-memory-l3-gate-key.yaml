@@ -1,0 +1,76 @@
+# The gate stage on the key-facts model: mini-memory-l3-gate-only-k256.yaml's gate training on a finished
+# mini-memory-l3-key.yaml run, whose adapters and memory it starts from and keeps (init_adapters, init_memory, given
+# on the command line), on that run's episodes without the sessions over 12 000 tokens (train-key-mix-12k.jsonl).
+# 1 500 steps with the last 500 falling to zero, since the k256 gate run's chat formats fell between steps 1 500 and
+# 3 000; scored on the key run's sets. In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; F=$RUN_DIR/../mem-key-grpo3; \
+#     python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-gate-key.yaml \
+#     --output_dir=$RUN_DIR/output --init_adapters=$F/output --init_memory=$F/output/memory.pt   # on 4 H200
+#     --mem=600G
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: notes, people, profiles, self-study and key-fact texts of at most 8 000 words ---
+dataset: ./data/datasets/memory_key/train-key-mix-12k.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+vector_layers: "8,14,17,20,23"
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 256
+value_dim: 256
+key_shift: true
+tie_query_key: true
+echo: true
+gated: true
+hard_adapter_gate: true
+gate_open_on_notes: true
+train_only_gate: true
+gate_loss: 1.0
+gate_open_loss: 1.0
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 500
+group_by_task: true
+eval_records: ./data/datasets/memory_key/eval-key-written.jsonl,./data/datasets/memory_key/eval-key-ultrachat.jsonl,./data/datasets/memory_key/eval-key-domain.jsonl,./data/datasets/memory_key/eval-key-long12k.jsonl,./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-f64.jsonl,./data/datasets/memory_people/eval-f256.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_diverse/eval-textfacts-written.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 1500
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 500
+  decay_type: linear
+warmup_steps: 50
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-gate-key
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

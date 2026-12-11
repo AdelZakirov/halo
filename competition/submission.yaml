@@ -23,23 +23,33 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-inkling"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["nebius", "openrouter"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Inkling-2-Mini remembers an earlier conversation through a memory it writes in one forward pass"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: >-
+  A fast-weight memory layer inside Inkling-2-Mini's loop (layer 11, a delta-rule matrix per head, S <- S + beta (v - S k) k^T)
+  plus LoRA on attention and experts, trained with Halo. In a first conversation the model reads notes, a chat or a
+  document of up to 12k words and writes it into the memory in one forward pass; nothing of it is kept as text. In a
+  later conversation that holds only the question, the model answers from the memory: it gives the newer value of an
+  overwritten fact and says it does not know when a fact was never written or was retracted. A learned gate opens the
+  memory and the adapters only where they help, so with an empty memory the loss on ordinary text (code, English and
+  Russian documents, chats) stays below the base model's. What a conversation leaves is an 8x256x256 matrix, 64
+  vectors and the keys it wrote, held apart from the weights; the trained layer and adapters are 1.37 GB on top of the
+  base. The memory code is in memory/ and trains through Halo's trainer and its Inkling 2 support. The halo/ changes on
+  this branch are the opt-inkling speedups, entered in that track, which the memory runs trained with.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "bbf5821241d16218737b36fe9dba915892a99ee0"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -54,11 +64,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "python -m memory.score pilgrim008/inkling-2-mini-session-memory --out out/memory && python -m memory.score base --out out/base"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 1067     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +78,35 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
+  metric: "share of questions about an earlier conversation answered right in a new one"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "share of questions"
+  baseline: 0.0896    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.8487       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
   seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: >-    # anything else
+    memory.score over 8 held-out sets (4 kinds of first session: documents about invented things, UltraChat chats,
+    texts of 15 domains, long texts of 1.5k to 12k words; questions written once by DeepSeek-V4-Pro and once by
+    GPT-4o), the first 144 episodes of each (all of a long set). Our model writes each episode's first session into
+    its memory and is asked every question in a new conversation that holds only the question; the base model gets
+    the question alone. A reply counts when memory.scoring.settles accepts it: it holds the whole answer, or 70% of the
+    words of an answer of 4 words or more, or is a part of the answer (80% of its words in it) with a content word; for a question the text does not
+    answer it must say it does not know. Greedy decoding, at most 96 new tokens, bf16, Halo's Inkling 2 attention
+    kernel, one GPU. Eval texts that share more than 5% of their 12-word spans with a training text were removed
+    (memory/overlap.py, 21 of 2 347). The headline pools every question of every set.
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "documents about invented things, questions by DeepSeek-V4-Pro", baseline: 0.0437, value: 0.9507}
+    - {label: "documents about invented things, questions by GPT-4o", baseline: 0.0486, value: 0.9153}
+    - {label: "UltraChat chats, questions by DeepSeek-V4-Pro", baseline: 0.1282, value: 0.9542}
+    - {label: "UltraChat chats, questions by GPT-4o", baseline: 0.1599, value: 0.924}
+    - {label: "texts of 15 domains, questions by DeepSeek-V4-Pro", baseline: 0.1134, value: 0.9301}
+    - {label: "texts of 15 domains, questions by GPT-4o", baseline: 0.109, value: 0.9139}
+    - {label: "long texts, 1.5k to 12k words, questions by DeepSeek-V4-Pro", baseline: 0.0782, value: 0.7819}
+    - {label: "long texts, 1.5k to 12k words, questions by GPT-4o", baseline: 0.0917, value: 0.7598}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +129,23 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/pilgrim008/inkling-2-mini-session-memory"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "memory/recipes/mini-memory-l3-gate-grpo-text.yaml"            # path of the Halo config you trained with
+  command: "HALO_INKLING2_COMPILE=1 python -m memory.replicas memory/recipes/mini-memory-l3-gate-grpo-text.yaml --output_dir=$OUT/mem-gate-text-floor-long --init_adapters=$OUT/mem-gate-key-floor-long --init_memory=$OUT/mem-gate-key-floor-long/memory.pt --sharp_read=30 --sharp_read_floor=0.5  # last of 12 stages, all in competition/training-chain.md"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/pilgrim008/inkling-2-mini-session-memory-data"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "memory/"      # path of the code that generated it
+  generated_with:       # models that generated the data, each as "<service>: <model>"
+    - "nebius: MiniMax-M3.1-Flash"
+    - "nebius: DeepSeek-V4.1-Flash-1017"
+    - "nebius: Inkling-2-Small"
+    - "huggingface-router: deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    - "huggingface-router: deepseek-ai/DeepSeek-V4-Pro-0813"
+    - "openai: gpt-6.1-terra"
+    - "openai: gpt-4o-2024-11-20"
+    - "openrouter: thinkingmachines/inkling-2-mini"
+  eval_command: "python -m memory.score <model> --out out/score  # <model>: pilgrim008/inkling-2-mini-session-memory, or base for thinkingmachines/Inkling-2-Mini"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/pilgrim008/inkling-2-mini-session-memory-data (memory_key/eval-key-*.jsonl)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -120,7 +155,13 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
+  used: >-          # which partner platforms you used, and for what
+    Nebius Token Factory generated most of the training data: MiniMax-M3.1-Flash (35.5M input and 60.2M output
+    tokens, about $42), DeepSeek-V4.1-Flash-1017 (2.3M and 14.3M, about $18) and Inkling-2-Small (1.8M and 15.0M,
+    about $15) wrote the fictional profiles and documents and the questions about texts. OpenRouter served
+    thinkingmachines/inkling-2-mini (about $5.10): it wrote the answers the self-study stage imitates and read the
+    questions in the check that drops unanswerable ones. Costs are counted from the generators' token logs and list
+    prices.
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -138,7 +179,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -149,17 +190,21 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+builds_on:          # anyone else's published work you reused. You only get credit for what you add on top.
+  - "Delta rule fast weights: Schlag, Irie and Schmidhuber 2021, https://arxiv.org/abs/2102.11174; DeltaNet, Yang et al. 2024, https://arxiv.org/abs/2406.06484"
+  - "chunk_delta_rule kernel from flash-linear-attention, https://github.com/fla-org/flash-linear-attention"
+  - "Self-study distillation from Cartridges, Eyuboglu et al. 2025, https://arxiv.org/abs/2506.06266"
+writeup: "https://huggingface.co/spaces/pilgrim008/inkling-2-mini-session-memory-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents:             # coding agents used: - {name: "Claude Code", model: "..."}
+  - {name: "Claude Code", model: "claude-opus-5-5"}
+notes: "The context column of SUBMISSION.md is Inkling-2-Mini with the whole first session in the same prompt as the question (memory.score base --context), a reference for how much of the text a model that keeps it as tokens can use. Eval texts that overlapped the training data were removed before scoring (memory/overlap.py), 21 of 2 347; the dataset repository holds the cleaned files. competition/training-chain.md lists the twelve training stages with their recipes, data and wall times. Our model was scored 3 times: the pooled share was 0.8487 each time, and single sets moved by up to 0.002 between runs. The base model was scored 3 times, pooled 0.0896 each time. The headline is the mean of the runs."
+limitations: "Long first sessions are harder: on texts of 1.5k to 12k words the model answers 0.782 and 0.760 of the questions, against 0.91 to 0.95 on the shorter sets, and no text longer than 12k words was tested. The eval sets come from the same generation pipeline as the training data (other texts, other questions, overlaps removed), and their questions were written by DeepSeek-V4-Pro and GPT-4o; a person did not check them. The base model never sees the first session, so it can only guess; the table also gives the base model with the first session in its prompt as a reference, and our model beats that on the short sets but not on the long one. The settled rule accepts a reply that holds the answer in other words or a part of it; exact matches are lower. Scoring is greedy but not bit for bit repeatable across GPUs: our model's three runs differ by up to 0.002 on a set. Everything was measured on H200 GPUs, one conversation per memory, and the memory is read only by the trained layer that wrote it."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "thinkingmachines/Inkling-2-Mini"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

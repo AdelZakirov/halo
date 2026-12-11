@@ -55,7 +55,7 @@ Assign a class's `forward` only through `patch_layer_forward` (`halo/models/grad
 
 ## Declare the head transform
 
-The chunked GRPO log-probs (`use_chunked_grpo_logprobs`) and the chunked distillation loss of teacher distillation and self-distillation (`use_chunked_distillation_loss`) compute logits from the backbone's hidden state instead of calling `*ForCausalLM.forward`, as does the PP stage seam. Whatever that forward applies around `lm_head` (a hidden-state scale, a logit scale or division, a softcap, a vocabulary cut) has to be declared, or the chunked path refuses the family.
+The chunked GRPO log-probs (`use_chunked_grpo_logprobs`) and the chunked distillation loss of teacher distillation and self-distillation (`use_chunked_distillation_loss`) compute logits from the backbone's hidden state instead of calling `*ForCausalLM.forward`, as does the PP stage seam. Whatever that forward applies around `lm_head` (a hidden-state scale, a logit scale or division, a softcap, a vocabulary cut) has to be declared, or the chunked path refuses the family. Liger's fused loss applies the same declaration and checks nothing at run time; `tests/cpu/model_loading/test_liger_family_coverage.py` holds each fused head to its family's forward.
 
 Declare it with a `HeadTransformSpec` subclass in `halo/models/head_transform.py`: claim the causal-LM class names in `HF_MODULE_NAMES` and build the `HeadTransform` from the config in `transform`. Resolution walks the class's MRO. A family with no spec gets the base, which applies `final_logit_softcapping` where the config sets it.
 
@@ -318,9 +318,9 @@ Upstream Liger's `MODEL_TYPE_TO_APPLY_LIGER_FN` doesn't cover every supported mo
 
     A `trust_remote_code` family sets `remote_classes` (every class a role names) instead of `modeling_module`; its patch fires when transformers loads the modeling file. A native family whose hub repos also ship their own modeling file through `auto_map` (Laguna) sets both.
 
-    List a multimodal wrapper's `model_type` only when its text tower can be nothing but this family. Otherwise the dispatch resolves it through `text_config`, and the fused loss is forced off there because the wrapper's own head runs.
+    List a multimodal wrapper's `model_type` only when its text tower can be nothing but this family, and its `*ForConditionalGeneration` under `causal_lm` when that forward runs the text head itself (Inkling 2). Otherwise the dispatch resolves it through `text_config`, and the fused loss is forced off there because the wrapper's own head runs.
 
-2. **Declare a role only where the kernel is exact.** A clamped GLU, a trained output scale, a weightless or gated norm, a partial or interleaved rotary and a head that truncates the vocabulary would each compute a different function silently.
+2. **Declare a role only where the kernel is exact.** A clamped GLU, a trained output scale, a weightless or gated norm, a partial or interleaved rotary and a head doing more than its [declared head transform](#declare-the-head-transform), which the fused loss applies, would each compute a different function silently.
 
     Leave it off and say why in the spec comment.
 

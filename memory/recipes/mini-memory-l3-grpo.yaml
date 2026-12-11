@@ -1,0 +1,68 @@
+# Offline GRPO, going on from mini-memory-l3-diverse4.yaml's finished run (its saved model and memory.pt, given on
+# the command line): memory.rollouts sampled 8 replies of that run to each question of the short episodes of
+# train-retain.jsonl (text facts, people, profiles; no self-study), each graded by memory.scoring.reward. A question's
+# answer still trains by cross-entropy, and each reply off its group's mean reward by the clipped policy loss, so the
+# run moves toward its own better replies and away from its worse ones without leaving the answers. The rollouts and
+# the file are built by the commands in docs/memory.md (section "Офлайн GRPO"). In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; A=$RUN_DIR/../mem-halo-l3-diverse4-a; \
+#     python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-grpo.yaml --output_dir=$RUN_DIR/output \
+#     --model_name_or_path=$A/output --init_memory=$A/output/memory.pt   # on 2 H100
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: true
+
+# --- Episodes: the rollouts (see the header) ---
+# The rollouts cut into episodes of at most 40 rows (the answer and each reply off its mean), so a forward fits an H100.
+dataset: ./data/datasets/memory_grpo/rollouts-a-split.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+answer_target: labels
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 128
+value_dim: 128
+key_shift: true
+tie_query_key: true
+echo: true
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+policy_loss: 1.0
+policy_clip: 0.2
+memory_learning_rate: 6.0e-05
+eval_episodes: 32
+eval_every: 250
+group_by_task: true
+eval_records: ./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_checked/eval-textfacts-written.jsonl,./data/datasets/memory_checked/eval-textfacts-ultrachat.jsonl,./data/datasets/memory_checked/eval-domain-facts.jsonl,./data/datasets/memory_study/eval-study-written.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 1400
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-grpo
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

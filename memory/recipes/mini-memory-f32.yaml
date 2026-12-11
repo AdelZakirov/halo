@@ -1,0 +1,52 @@
+# memory/recipes/mini-memory.yaml on episodes of 32 facts, for 10,000 steps: the session runs about twice as long and
+# the memory holds twice the facts. The train file is `python -m memory.people --split train --facts 32 --episodes 40000`;
+# the run scores eval-split episodes of 32 facts. Everything else is that recipe's. In the Halo image ($RUN_DIR is the run's folder):
+#   python -m memory.train memory/recipes/mini-memory-f32.yaml --output_dir=$RUN_DIR/output
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (attention, L1) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Episodes: memory.people records, `python -m memory.people --split train --facts 32 --episodes 40000` ---
+dataset: ./data/datasets/memory_people/train-f32.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: memory
+memory_layer: 11
+facts: 32
+memory_heads: 8
+key_dim: 128
+value_dim: 128
+key_shift: true
+write_check: both
+write_loss: 1.0
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 250
+
+# --- Steps, optimizer & LR ---
+max_steps: 10000
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 100
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-f32
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none
