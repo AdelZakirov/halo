@@ -1,0 +1,44 @@
+# Offline GRPO for the looped gpt-oss-20b (looped.grpo): one round trains on groups of the loop's own vLLM rollouts at
+# low reasoning effort, rewarded 1 for a correct answer (looped.data groups), on problems the stock model solves 20-80%
+# of the time. The loop starts from the self-distilled T=3 bridge (--loop_init) and adds rank-32 attention adapters on
+# passes 2 and 3; the first pass stays the stock model. Each round's groups overwrite data/looped/grpo/groups.jsonl.
+#   python -m looped.grpo looped/recipes/grpo-t3.yaml --loop_init=<dir> --output_dir=$RUN_DIR/output
+model_name_or_path: openai/gpt-oss-20b
+moe_balancing: none
+reset_sinks: false
+attn_implementation: eager  # carries the live sinks; Hopper has no sink-carrying fused kernel
+
+loop_passes: 3
+loop_adapter_rank: 32
+unfreeze_layers_patterns: ["model.loop"]  # the bridge module and the adapters it holds
+
+dataset: ./data/looped/grpo/groups.jsonl
+test_size: 0.02
+reasoning_effort_field: reasoning_effort
+chat_template: looped/gpt-oss-harmony-dated.jinja
+force_chat_template: true
+
+advantage_method: z_norm  # right-or-wrong rewards: each completion's distance from its group's solve rate
+loss_type: dapo
+use_chunked_grpo_logprobs: true
+max_prompt_length: 512
+max_completion_length: 4608  # above the 4096-token rollout cap, so no completion is cut
+generate_eval_examples: false
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+gradient_checkpointing: true
+num_train_epochs: 1.0
+learning_rate: 3.0e-05
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 4
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/grpo-t3
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 1
+report_to: none
+dataloader_drop_last: false
+remove_unused_columns: false

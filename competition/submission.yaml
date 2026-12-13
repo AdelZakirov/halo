@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-gpt-oss"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,15 +31,15 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Looped gpt-oss-20b matches stock accuracy on SmallMath with 27% shorter reasoning"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "looped/model.py makes the frozen gpt-oss-20b run its decoder layers 8-15 three times per token. A bridge of 56M fp32 parameters joins the passes: a rank-1536 mix of the block input and the previous pass, a pass embedding, a tanh gate that starts at zero (so the untrained loop equals the base bit for bit), and rank-128 attention adapters on passes 2 and 3; the first pass stays the stock model. Each extra pass keeps its own KV-cache slots, and looped/vllm_loop.py serves the loop in vLLM 0.32.0. Training uses Halo's trainers: the SFT trainer for self-distillation on gpt-oss-20b's own shortest correct DAPO-Math-17k solutions, then two rounds of Halo's offline GRPO (looped/grpo.py) on the loop's own medium-effort rollouts, where a right answer scores 1, a wrong one 0 and a response cut by the 12,288-token cap 0.5. On SmallMath at medium effort the loop scores 58.7% against stock 58.5% over three seeds, with 27% fewer tokens a response and 89% of responses finished inside the cap against 69%."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -55,11 +55,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "bash looped/smallmath.sh pilgrim008/gpt-oss-20b-looped out/loop 0 && bash looped/smallmath.sh base out/stock 0"       # ONE command that reproduces your result
+  config: "looped/smallmath.sh"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 55     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -69,18 +69,23 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
+  metric: "SmallMath accuracy at medium reasoning effort"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "share of 2,400 sampled answers that are right (600 problems x 4)"
+  baseline: 0.5847    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.5874       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
   seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "MathArena SmallMath, 600 problems, gpt-oss harmony prompt at medium reasoning effort with the date pinned (looped/gpt-oss-harmony-dated.jinja), 4 samples a problem at temperature 1 and top-p 1, at most 12,288 new tokens, vLLM 0.32.0 on one H200, graded with math-verify; a response the cap cuts counts as wrong. Sampling seeds 0, 1 and 2, the same for both sides; baseline and value are the means of the three seeds. Paired difference over the three seeds pooled: +0.0026, 95% bootstrap interval over problems [-0.0074, +0.0129], p = 0.63."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: 
+    - {label: "seed 0, accuracy", baseline: 0.5867, value: 0.5863}
+    - {label: "seed 1, accuracy", baseline: 0.5804, value: 0.5858}
+    - {label: "seed 2, accuracy", baseline: 0.5871, value: 0.5900}
+    - {label: "mean response length in tokens, 3 seeds", baseline: 6192, value: 4501}
+    - {label: "share of responses finished inside the 12,288-token cap, 3 seeds", baseline: 0.6854, value: 0.8926}        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -103,16 +108,16 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/pilgrim008/gpt-oss-20b-looped"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  recipe: "looped/recipes/grpo-t3.yaml"  # path of the Halo config you trained with
+  command: "GRPO_ARM=loop GRPO_SET=teachable GRPO_EFFORT=medium GRPO_MAX_TOKENS=12288 GRPO_CUT_REWARD=0.5 bash looped/grpo_round.sh train 1 out/r0/output out/r1 openai/gpt-oss-20b --learning_rate=5e-4 --loop_adapter_rank=128 --policy_gradient_formulation=prob_weighted --loss_type=grpo  # the last of four stages; SUBMISSION.md lists all"  # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/pilgrim008/gpt-oss-20b-looped-data"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "looped/data.py"  # path of the code that generated it
+  generated_with: ["local vLLM 0.32.0: openai/gpt-oss-20b"]  # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash looped/smallmath.sh <model> out/<name> <seed>  # <model>: pilgrim008/gpt-oss-20b-looped, or base for openai/gpt-oss-20b"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/MathArena/smallmath (rendered prompts: eval/smallmath-prompts-medium.jsonl in https://huggingface.co/datasets/pilgrim008/gpt-oss-20b-looped-data)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  post: "https://x.com/pilgrim_008/status/2132160342952210450"  # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -139,7 +144,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -150,17 +155,17 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+builds_on: ["https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B (the idea of looping middle layers of a frozen MoE through a small gated bridge)"]  # anyone else's published work you reused. You only get credit for what you add on top.
+writeup: "https://huggingface.co/spaces/pilgrim008/gpt-oss-20b-looped-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]  # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "Training, four stages, all with Halo trainers on one H200: (1) self-distillation, python -m looped.train looped/recipes/loop-t3.yaml (bridge only, 300 steps); (2) stock rollouts select the teachable problems (looped.data teachable); (3) GRPO round 0 and (4) round 1 with looped/grpo_round.sh sample then train, each from the previous stage's loop. Training problems are DAPO-Math-17k cleared of every eval set (looped/reports/decontamination*.json). Wall time of the SmallMath run on one H200 under vLLM: stock 21 minutes, loop 27. Later GRPO rounds from the submitted one lost accuracy at every setting tried (47.3%, 35.0%, 52.9%, 53.2%), so round 1 is submitted."  # free form: anything else the judges should know
+limitations: "The loop saves tokens, not compute: a loop token costs about 1.67 stock tokens (8 of 24 layers run three times), so the 27% shorter responses cost about 22% more GPU time; the SmallMath run takes 27 minutes against 21 for stock. Among the answers it finishes, 66% are right against 85% for stock: part of the shortening is stopping early with a guess, which the 0.5 reward for a cut response allows. Accuracy is equal, not higher. Only SmallMath at medium effort was measured for the final loop; earlier, self-distilled loops showed no significant gain on MATH-500, AIME 2026, HMMT or an MMLU-Pro subset at a 4,096-token budget. GRPO rounds past the submitted one collapse into guessing."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "openai/gpt-oss-20b"}  # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

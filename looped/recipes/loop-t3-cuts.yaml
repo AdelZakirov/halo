@@ -1,0 +1,47 @@
+# The looped gpt-oss-20b taught to answer from cut reasoning: each row is the stock model's own correct low-effort
+# response cut at a budget of 256-2048 tokens (looped.data cuts), followed by that response's final answer, and the
+# loss reads the answer alone. That is how looped.evaluate scores a budget, so the extra passes are trained to do the
+# work the missing reasoning did. Starts from a trained loop (--loop_init) and adds rank-32 attention adapters on the
+# later passes. One GPU:
+#   python -m looped.train looped/recipes/loop-t3-cuts.yaml --loop_init=<loop dir> --output_dir=$RUN_DIR/output
+model_name_or_path: openai/gpt-oss-20b
+moe_balancing: none
+reset_sinks: false
+attn_implementation: eager  # carries the live sinks; Hopper has no sink-carrying fused kernel
+
+loop_passes: 3
+loop_start: 8
+loop_end: 16
+loop_rank: 1536
+loop_adapter_rank: 32
+unfreeze_layers_patterns: ["model.loop"]  # the bridge module: fnmatch over module names, so "model.loop.*" would miss its own gate
+
+dataset: ./data/looped/cuts/sft.jsonl
+test_size: 0.02
+conversation_field: messages
+reasoning_effort_field: reasoning_effort
+chat_template: looped/gpt-oss-harmony-dated.jinja
+force_chat_template: true
+train_on_completions_only: true
+# Trains the final answer alone: the cut reasoning before it is context.
+assistant_message_template: <|start|>assistant<|channel|>final<|message|>
+max_length: 3072
+
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 32
+gradient_checkpointing: true
+num_train_epochs: 1
+learning_rate: 5.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/loop-t3-cuts
+save_strategy: "no"
+eval_strategy: steps
+eval_on_start: true
+eval_steps: 50
+logging_steps: 5
+report_to: none

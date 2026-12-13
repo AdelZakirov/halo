@@ -1,0 +1,43 @@
+# The looped gpt-oss-20b trained on stronger rows: the prompt at low reasoning effort, the response gpt-oss-20b's
+# shortest correct one at high effort (looped.data select over high-effort samples), so the rows hold reasoning the
+# base does not write at low and the extra passes have something to learn. Otherwise loop-t3.yaml. One H100:
+#   python -m looped.train looped/recipes/loop-t3-high.yaml --output_dir=$RUN_DIR/output
+model_name_or_path: openai/gpt-oss-20b
+moe_balancing: none
+reset_sinks: false
+attn_implementation: eager  # carries the live sinks; Hopper has no sink-carrying fused kernel
+
+loop_passes: 3
+loop_start: 8
+loop_end: 16
+loop_rank: 1536
+unfreeze_layers_patterns: ["model.loop"]  # the bridge module: fnmatch over module names, so "model.loop.*" would miss its own gate
+
+dataset: ./data/looped/high/sft.jsonl
+test_size: 0.02
+conversation_field: messages
+reasoning_effort_field: reasoning_effort
+chat_template: looped/gpt-oss-harmony-dated.jinja
+force_chat_template: true
+train_on_completions_only: true
+# Trains from the assistant's first message (its analysis) through the <|return|> that ends its final answer.
+assistant_message_template: <|start|>assistant
+max_length: 8192
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+max_steps: 300
+learning_rate: 1.0e-03  # the zero-started gate moves at most about this much a step
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 20
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/loop-t3-high
+save_strategy: "no"
+eval_strategy: steps
+eval_on_start: true  # the untouched model's loss on the held-out rows, the baseline for the curve
+eval_steps: 100
+logging_steps: 5
+report_to: none

@@ -1,0 +1,42 @@
+# Offline GRPO for the looped SmolLM3-3B (looped.grpo): layers 12-23 run three times, in thinking mode; one round
+# trains on groups of the loop's own vLLM rollouts, rewarded 1 for a correct answer (looped.data groups), on problems
+# the stock model solves 20-80% of the time. The loop starts from --loop_init (an untrained loop for round 0) with
+# attention adapters on passes 2 and 3; the first pass stays the stock model.
+#   python -m looped.grpo looped/recipes/grpo-smollm3-t3.yaml --loop_init=<dir> --output_dir=$RUN_DIR/output
+model_name_or_path: HuggingFaceTB/SmolLM3-3B
+attn_implementation: flash_attention_3
+
+loop_passes: 3
+loop_adapter_rank: 128
+unfreeze_layers_patterns: ["model.loop"]  # the bridge module and the adapters it holds
+
+dataset: ./data/looped/grpo/groups.jsonl
+test_size: 0.02
+chat_template: looped/smollm3-dated.jinja
+force_chat_template: true
+
+advantage_method: z_norm  # right-or-wrong rewards: each completion's distance from its group's solve rate
+loss_type: grpo
+policy_gradient_formulation: prob_weighted
+use_chunked_grpo_logprobs: true
+max_prompt_length: 512
+max_completion_length: 12800
+generate_eval_examples: false
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+gradient_checkpointing: true
+num_train_epochs: 1.0
+learning_rate: 5.0e-04
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 4
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/grpo-smollm3-t3
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 1
+report_to: none
+dataloader_drop_last: false
+remove_unused_columns: false

@@ -1,0 +1,46 @@
+# The LoRA control for offline GRPO on the looped gpt-oss-20b (looped.grpo): rank-128 LoRA on the attention of layers
+# 8-15 of the stock model, near the loop's trainable size (bridge plus rank-32 pass adapters), on groups of its own
+# vLLM rollouts, built and rewarded the same way as the loop's. A round starts from the last round's adapter
+# (--adapter_init); round 0 starts at zero, the stock model.
+#   python -m looped.grpo looped/recipes/grpo-lora.yaml [--adapter_init=<dir>] --output_dir=$RUN_DIR/output
+model_name_or_path: openai/gpt-oss-20b
+moe_balancing: none
+reset_sinks: false
+attn_implementation: eager  # carries the live sinks; Hopper has no sink-carrying fused kernel
+
+use_peft: true
+lora_r: 128
+lora_alpha: 256
+lora_dropout: 0.0
+lora_target_modules: 'model\.layers\.(8|9|10|11|12|13|14|15)\.self_attn\.(q_proj|k_proj|v_proj|o_proj)'
+
+dataset: ./data/looped/grpo/groups.jsonl
+test_size: 0.02
+reasoning_effort_field: reasoning_effort
+chat_template: looped/gpt-oss-harmony-dated.jinja
+force_chat_template: true
+
+advantage_method: z_norm
+loss_type: dapo
+use_chunked_grpo_logprobs: true
+max_prompt_length: 512
+max_completion_length: 4608
+generate_eval_examples: false
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+gradient_checkpointing: true
+num_train_epochs: 1.0
+learning_rate: 2.0e-04
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 4
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/grpo-lora
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 1
+report_to: none
+dataloader_drop_last: false
+remove_unused_columns: false
