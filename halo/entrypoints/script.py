@@ -25,6 +25,7 @@ from halo.configs.parallelism_arguments import (
 )
 from halo.configs.parser import HaloArgumentParser, expand_strftime_directives
 from halo.data.pipeline.coordinated_map import datasets_cache_dir
+from halo.data.row_lengths import rows_share_one_length_across_ranks
 from halo.distributed.expert_parallel.deepep.dispatcher import destroy_all_dispatchers
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.distributed.rank_uniform_env import agree_rank_uniform_env
@@ -37,7 +38,7 @@ from halo.models.attention.selection import effective_attn_implementation, enabl
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import BIAS_UPDATE_MODES
 from halo.runtime.collectives import broadcast_from_rank0
-from halo.runtime.consensus import run_on_rank0_raising_everywhere
+from halo.runtime.consensus import reject_divergent_settings, run_on_rank0_raising_everywhere
 from halo.runtime.filesystem import verify_input_filesystem_sharing, verify_output_filesystem_sharing
 from halo.runtime.process_group import init_distributed
 from halo.runtime.ranks import get_local_rank, has_process_group, is_global_main_process
@@ -218,11 +219,13 @@ def configure_balancing_and_build_callbacks(
     max_seq_len: int | None = None,
     packed_rows: bool = False,
     multimodal_rows: bool = False,
+    train_dataset=None,
     teacher_is_student_checkpoint: bool = False,
 ) -> list:
     """COLLECTIVE. Configure MoE balancing for ``context.trainer_cls``'s loss and weight-sync capabilities, then build
-    the callback roster, the checkpointing plan last. ``packed_rows`` and ``multimodal_rows`` describe the collator.
-    ``teacher_is_student_checkpoint`` warns on a resolved bias update, ``auto`` included."""
+    the callback roster, the checkpointing plan last. ``packed_rows`` and ``multimodal_rows`` describe the collator;
+    the plan also takes unpacked ``train_dataset`` rows that all hold one length. ``teacher_is_student_checkpoint``
+    warns on a resolved bias update, ``auto`` included."""
     balancing_mode = configure_moe_balancing(
         args,
         model,
@@ -241,6 +244,12 @@ def configure_balancing_and_build_callbacks(
         generate_callback=generate_callback,
         max_seq_len=max_seq_len,
     )
+    # Asked of every run: the environment can switch the plan on some nodes alone, which would strand their peers.
+    reject_divergent_settings(
+        {"gradient_checkpointing_plan": args.gradient_checkpointing_plan},
+        "gradient_checkpointing_plan (HALO_GRADIENT_CHECKPOINTING_PLAN replaces the config's value)",
+        "The plan measures and agrees across every rank.",
+    )
     if args.gradient_checkpointing_plan == "auto":
         callbacks.append(
             build_gradient_checkpointing_plan_callback(
@@ -248,7 +257,7 @@ def configure_balancing_and_build_callbacks(
                 model,
                 context.parallelism_config,
                 context.trainer_cls,
-                packed_rows=packed_rows,
+                uniform_rows=packed_rows or rows_share_one_length_across_ranks(train_dataset),
                 multimodal_rows=multimodal_rows,
             )
         )

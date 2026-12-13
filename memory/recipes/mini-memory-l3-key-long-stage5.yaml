@@ -1,0 +1,76 @@
+# Stage 5 of competition/training-chain.md: mini-memory-l3-key-long.yaml as that stage ran it, before the file was
+# rewritten for stage 6. mini-memory-l3-key.yaml continued from its run's end (mem-key-grpo3: adapters and memory as init_adapters and
+# init_memory), about 2.4 times as long: that run saw 24 000 of train-key-mix.jsonl's 64 814 episodes and its long texts were
+# still rising at its last step (0.125 -> 0.418), while the short sets sat near 0.65 until the decay. 14 500 steps on
+# 4 replicas (58 000 episodes in a new order, seed 1; about 11 h at 2.8 s a step), the learning rate back up after 100 steps and down over the
+# last 3 500. In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; F=$RUN_DIR/../mem-key-grpo3; \
+#     python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-key-long-stage5.yaml --output_dir=$RUN_DIR/output \
+#     --init_adapters=$F/output --init_memory=$F/output/memory.pt   # on 4 H200
+
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: facts, notes of 16-256 facts, profiles, key questions on short and long texts (see the header) ---
+dataset: ./data/datasets/memory_key/train-key-mix.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+vector_layers: "8,14,17,20,23"
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 256
+value_dim: 256
+key_shift: true
+tie_query_key: true
+echo: true
+gated: true
+hard_adapter_gate: true
+gate_held_open: true
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 5.0e-04
+memory_optimizer: muon
+ema_decay: 0.999
+eval_episodes: 64
+eval_every: 1000
+group_by_task: true
+eval_records: ./data/datasets/memory_key/eval-key-written.jsonl,./data/datasets/memory_key/eval-key-ultrachat.jsonl,./data/datasets/memory_key/eval-key-domain.jsonl,./data/datasets/memory_key/eval-key-long12k.jsonl,./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-f64.jsonl,./data/datasets/memory_people/eval-f256.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_diverse/eval-textfacts-written.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 14500
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-05
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 3500
+  decay_type: linear
+warmup_steps: 100
+weight_decay: 0.0
+seed: 1
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-key-long
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

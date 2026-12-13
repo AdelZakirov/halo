@@ -1,0 +1,83 @@
+# mini-memory-l3-key-longmix.yaml with the delta memory widened from 8 heads to 16 (memory.widen: the new heads'
+# outputs start at zero, so the model starts as mem-key-long3 ended), so that a long text's many writes crowd each
+# head less: on eval-key-long12k the facts stay written (0.95) but a question finds its fact's key 0.82 of the time.
+# Long texts are about 16% of train-key-longmix.jsonl (memory.key_mix --key-repeat 1 4, against 4% in
+# train-key-mix.jsonl) and run to 24 000 words: one over 8 000 words is written in pieces of at most 8 000
+# (write_chunk_words), only the last with a gradient (write_grad_chunks), each piece within 12 000 tokens. The last
+# piece is answered from a memory the earlier pieces filled, as a 12 000-word eval text is. The evaluation writes
+# each text whole (eval_chunk_words 0), as before.
+# 6 000 steps, 4 replicas, the rate back up after 100 steps and down over the last 1 500. In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; F=$RUN_DIR/../mem-key-long3; \
+#     python -m memory.widen $F/output/memory.pt --heads 16 --out $RUN_DIR/init/memory.pt && \
+#     python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-key-wide.yaml \
+#     --output_dir=$RUN_DIR/output --init_adapters=$F/output --init_memory=$RUN_DIR/init/memory.pt
+#     --gres=gpu:h200:4 --mem=600G
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: facts, notes of 16-256 facts, profiles, key questions on short and long texts (see the header) ---
+dataset: ./data/datasets/memory_key/train-key-longmix.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+vector_layers: "8,14,17,20,23"
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 16
+write_chunk_words: 8000
+write_grad_chunks: 1
+eval_chunk_words: 0
+key_dim: 256
+value_dim: 256
+key_shift: true
+tie_query_key: true
+echo: true
+gated: true
+hard_adapter_gate: true
+gate_held_open: true
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 5.0e-04
+memory_optimizer: muon
+ema_decay: 0.999
+eval_episodes: 64
+eval_every: 1000
+group_by_task: true
+eval_records: ./data/datasets/memory_key/eval-key-written.jsonl,./data/datasets/memory_key/eval-key-ultrachat.jsonl,./data/datasets/memory_key/eval-key-domain.jsonl,./data/datasets/memory_key/eval-key-long12k.jsonl,./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-f64.jsonl,./data/datasets/memory_people/eval-f256.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_diverse/eval-textfacts-written.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 6000
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-05
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 1500
+  decay_type: linear
+warmup_steps: 100
+weight_decay: 0.0
+seed: 3
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-key-wide
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

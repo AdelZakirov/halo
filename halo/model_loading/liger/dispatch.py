@@ -251,8 +251,9 @@ def warn_if_flce_unreachable(model_config: AutoConfig, trainer_name: str) -> Non
         logger.warning(
             f"Liger fused_linear_cross_entropy is applied but unreachable on {trainer_name}: its "
             f"loss runs outside the model's forward and never passes labels, so the fused path "
-            f"cannot engage and the full logits plane still materializes. For the memory saving "
-            f"set use_chunked_grpo_logprobs instead."
+            f"never engages. Only the chunked log-prob path (use_chunked_grpo_logprobs) keeps the "
+            f"full logits plane out of memory here: set it if the run does not take that path "
+            f"already; if it does, nothing needs changing."
         )
 
 

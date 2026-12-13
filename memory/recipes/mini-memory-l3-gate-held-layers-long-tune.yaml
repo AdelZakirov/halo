@@ -1,0 +1,79 @@
+# Long texts taught to a finished mini-memory-l3-gate-held-layers.yaml run (the gate held open), whose adapters and
+# memory it starts from (init_adapters, init_memory, given on the command line), in place of training on the mix with
+# long texts from the start: train-long-tune.jsonl holds the 12,417 long episodes of
+# mini-memory-l3-gate-held-layers-long.yaml (the same cut into at most 12 questions) and 24,834 short episodes drawn
+# from train-diverse-b.jsonl, so a third are long and the short tasks stay in training. The haystack sets hide the
+# same kind of facts in texts of 2,000, 8,000 and 32,000 words, so their scores side by side show whether the memory
+# runs out of room as a text grows. 4 000 steps, the last 1 000 falling to zero. In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; F=$RUN_DIR/../mem-halo-l3-gate-held-layers; \
+#     python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-gate-held-layers-long-tune.yaml \
+#     --output_dir=$RUN_DIR/output --init_adapters=$F/output --init_memory=$F/output/memory.pt   # on 4 H200
+#     --mem=600G
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: facts, profiles, text facts and self-study (see the header) ---
+dataset: ./data/datasets/memory_long/train-long-tune.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+vector_layers: "8,14,17,20,23"
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 128
+value_dim: 128
+key_shift: true
+tie_query_key: true
+echo: true
+write_chunk_words: 750
+write_grad_chunks: 1
+gated: true
+hard_adapter_gate: true
+gate_held_open: true
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 1.0e-03
+memory_optimizer: muon
+ema_decay: 0.999
+eval_episodes: 64
+eval_every: 1000
+group_by_task: true
+eval_records: ./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_diverse/eval-textfacts-written.jsonl,./data/datasets/memory_diverse/eval-textfacts-ultrachat.jsonl,./data/datasets/memory_study/eval-study.jsonl,./data/datasets/memory_study/eval-study-written.jsonl,./data/datasets/memory_domains/eval-domain-facts.jsonl,./data/datasets/memory_domains/eval-domain-study.jsonl,./data/datasets/memory_checked/eval-longtexts.jsonl,./data/datasets/memory_checked/eval-haystack-2000.jsonl,./data/datasets/memory_checked/eval-haystack-8000.jsonl,./data/datasets/memory_checked/eval-haystack-32000.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 4000
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 1000
+  decay_type: linear
+warmup_steps: 100
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-gate-held-layers-long-tune
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

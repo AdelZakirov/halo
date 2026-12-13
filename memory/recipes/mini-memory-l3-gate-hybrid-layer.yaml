@@ -1,0 +1,69 @@
+# The hybrid memory with the hard gate, its vectors read inside the memory layer: mini-memory-l3-gate-hybrid.yaml with
+# slot_reading memory_layer, for 1 500 steps. The second session no longer takes the vectors as input tokens; the
+# memory layer reads them with an attention of its own (memory.slots.VectorRead), adds that to the matrix's read and
+# scales both by the gate, so with the gate closed an ordinary chat runs the base model whatever the memory holds.
+# memory.gate_check measures that on code, docs and chats. The adapters stay unmerged, as a gate needs. In the Halo image ($RUN_DIR is the run's folder)
+#:
+#   export HALO_INKLING2_COMPILE=1; python -m memory.replicas --logs $RUN_DIR \
+#     memory/recipes/mini-memory-l3-gate-hybrid-layer.yaml --output_dir=$RUN_DIR/output   # on 4 H200
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: facts, profiles, text facts and self-study (see the header) ---
+dataset: ./data/datasets/memory_diverse/train-diverse.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 128
+value_dim: 128
+key_shift: true
+tie_query_key: true
+echo: true
+gated: true
+hard_adapter_gate: true
+gate_loss: 1.0
+gate_open_loss: 1.0
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 500
+group_by_task: true
+eval_records: ./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl,./data/datasets/memory_diverse/eval-profiles.jsonl,./data/datasets/memory_diverse/eval-textfacts-written.jsonl,./data/datasets/memory_diverse/eval-textfacts-ultrachat.jsonl,./data/datasets/memory_study/eval-study.jsonl,./data/datasets/memory_study/eval-study-written.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 1500
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 100
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-gate-hybrid-layer
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

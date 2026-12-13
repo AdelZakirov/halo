@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""``warn_if_flce_unreachable``: GRPO never passes ``labels``, so FLCE never fires while the logits plane it should
-remove still materializes."""
+"""``warn_if_flce_unreachable``: GRPO never passes ``labels``, so FLCE never fires; only the chunked log-prob path
+keeps the logits plane out of memory there."""
 
 import logging
 from types import SimpleNamespace
@@ -28,6 +28,9 @@ def test_warns_when_flce_applied(caplog):
         warn_if_flce_unreachable(_config({"fused_linear_cross_entropy": True}), "OfflineGRPOTrainer")
     assert any("unreachable on OfflineGRPOTrainer" in r.message for r in caplog.records)
     assert any("use_chunked_grpo_logprobs" in r.message for r in caplog.records)
+    # The warning cannot see the trainer's arguments, so a run already on the chunked path, which builds no plane,
+    # draws it too.
+    assert any("nothing needs changing" in r.message for r in caplog.records)
 
 
 @pytest.mark.parametrize(

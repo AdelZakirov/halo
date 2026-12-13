@@ -40,9 +40,11 @@ class LigerFamilySpec:
     # MLP classes whose forward is exactly `down(act(gate(x)) * up(x))` over `gate_proj`/`up_proj`/
     # `down_proj`. A clamped, scaled or differently-named GLU must not be listed.
     glu_mlp: tuple[str, ...] = ()
-    # `*ForCausalLM` classes whose forward the generic fused loss reproduces exactly.
+    # `*ForCausalLM` classes, and composites whose own forward runs the head, whose forward the generic fused loss
+    # reproduces exactly.
     causal_lm: tuple[str, ...] = ()
-    # The head casts its logits to fp32, which a forward with no labels keeps: a log-softmax over them runs in that dtype.
+    # The head casts its logits to fp32 before any logit scale or softcap, which a forward with no labels keeps: a
+    # log-softmax over them runs in that dtype.
     fp32_logits: bool = False
     # The head adds the router aux loss after the projection the fused loss replaces, so the fused forward refuses
     # `output_router_logits`; a head that only forwards the flag passes it through.
@@ -116,9 +118,9 @@ class LigerFamilySpec:
 
 
 # A multimodal wrapper is listed only where its text tower can be nothing but the family named here; one
-# whose tower may be either of two siblings resolves through `text_config.model_type` instead. GLM-5 Next
-# and Step-3.7 define no `*ForCausalLM`, and both Inklings' heads truncate the vocabulary, so they keep the
-# unfused head.
+# whose tower may be either of two siblings resolves through `text_config.model_type` instead. A composite
+# whose own forward runs the head is listed under `causal_lm` only once a test compares that head with the fused
+# loss; GLM-5 Next, Step-3.7 and both Muse families define no `*ForCausalLM` and keep the unfused head.
 LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
     # Mistral 4, the text tower of `mistral3` checkpoints such as Mistral Small 4. Rotary is
     # interleaved (`rope_interleave`) YARN; the llama-4 log scale is applied to the queries after it.
@@ -272,13 +274,14 @@ LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
     ),
     # Muse Glimmer. Upstream's applier swaps the `1 + w` sandwich norms, the rotary, the SwiGLU and the tower's
     # LayerNorm, and no GPU row has compared those swaps with the eager forward, so this spec, which replaces it,
-    # declares no role: the run keeps the scoped cross-entropy. The composite's own head scales and softcaps.
+    # declares no role: the run keeps the scoped cross-entropy.
     LigerFamilySpec(
         model_types=("muse_glimmer", "muse_glimmer_text"),
         modeling_module="transformers.models.muse_glimmer.modeling_muse_glimmer",
     ),
     # Inkling. `InklingMLP` scales its output by a trained `global_scale`, so the fused GLU would
-    # drop a parameter; positions enter as a learned relative-logit bias, so there is no rotary.
+    # drop a parameter; positions enter as a learned relative-logit bias, so there is no rotary. No test compares
+    # its head (the μP divide and the vocabulary cut) with the fused loss, so it keeps the unfused head.
     LigerFamilySpec(
         model_types=("inkling_text", "inkling_mm_model"),
         modeling_module="transformers.models.inkling.modeling_inkling",
@@ -286,21 +289,29 @@ LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
     ),
     # Inkling 2. The norm multiplies its weight in fp32 before the cast back, Gemma's mode; `Inkling2UnweightedRMSNorm`
     # carries no weight and multiplies in the input dtype. `Inkling2SoftcappedSwiGLU` softcaps the gate factor and up
-    # half, and positions enter as learned relative logits, so there is no rotary.
+    # half, and positions enter as learned relative logits, so there is no rotary. The composite's own forward runs the
+    # text model's head, so both classes take the fused loss. FLCE by default, as the fp32 `[B*S, 200058]` logits plane
+    # binds memory.
     LigerFamilySpec(
         model_types=("inkling2_text", "inkling2"),
         modeling_module="transformers.models.inkling2.modeling_inkling2",
         rms_norm=("Inkling2RMSNorm",),
         rms_norm_casting_mode="gemma",
         rms_norm_kernel="native",
+        causal_lm=("Inkling2ForCausalLM", "Inkling2ForConditionalGeneration"),
+        fp32_logits=True,
+        flce_default=True,
     ),
-    # Inkling-2-Mini: transformers' copies of Inkling 2's classes, the same norm.
+    # Inkling-2-Mini: transformers' copies of Inkling 2's classes, the same norm and head.
     LigerFamilySpec(
         model_types=("inkling2_loop_text", "inkling2_loop"),
         modeling_module="transformers.models.inkling2_loop.modeling_inkling2_loop",
         rms_norm=("Inkling2LoopRMSNorm",),
         rms_norm_casting_mode="gemma",
         rms_norm_kernel="native",
+        causal_lm=("Inkling2LoopForCausalLM", "Inkling2LoopForConditionalGeneration"),
+        fp32_logits=True,
+        flce_default=True,
     ),
     # LFM-2, dense and MoE. The only families on the roster whose rotary is Liger's (full head_dim,
     # `rotate_half` over concatenated halves). Their MLPs project through `w1`/`w3`/`w2` with a
@@ -348,7 +359,7 @@ LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
     # Muse Spark. `MuseSparkRMSNorm` multiplies its weight in fp32, and runs weightless (`with_scale`) on the q/k,
     # attention-output, embedding and post-attention norms, which torch's fused kernel serves. The centered norm adds its
     # `1 + w` in the weight's dtype, the post-FFN and post-expert norms scale before they normalize, the dense
-    # `MuseSparkTextMLP` is built on no released layer, and the head scales its logits before the softcap.
+    # `MuseSparkTextMLP` is built on no released layer.
     LigerFamilySpec(
         model_types=("muse_spark", "muse_spark_text"),
         modeling_module="transformers.models.muse_spark.modeling_muse_spark",

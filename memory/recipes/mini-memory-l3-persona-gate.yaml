@@ -1,0 +1,75 @@
+# The gate stage after mini-memory-l3-persona.yaml: mini-memory-l3-gate-key.yaml's gate training, from that run's
+# adapters and memory, which it keeps, on the same mix, whose replayed episodes carry plain texts (asked_text) and whose
+# first-person chats carry ordinary questions answered by the base model (asked_chat), both scored with the gate shut.
+# 600 steps, the last 200 falling to zero; the sharp read as in its source run. memory.gate_scale then scales the
+# gate's found weights by 3. In the Halo image on 4 GPUs ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; F=$RUN_DIR/../mem-persona/output; \
+#   python -m memory.replicas --logs $RUN_DIR memory/recipes/mini-memory-l3-persona-gate.yaml \
+#     --output_dir=$RUN_DIR/output --init_adapters=$F --init_memory=$F/memory.pt --sharp_read=30 --sharp_read_floor=0.5
+#   python -m memory.gate_scale $RUN_DIR/output $RUN_DIR/../mem-persona-final/output --found-scale 3
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: false
+
+# --- Episodes: notes, people, profiles, self-study and key-fact texts of at most 8 000 words ---
+dataset: ./data/datasets/memory_persona/train-persona-mix.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+slot_reading: memory_layer
+vector_layers: "8,14,17,20,23"
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 256
+value_dim: 256
+key_shift: true
+tie_query_key: true
+echo: true
+gated: true
+hard_adapter_gate: true
+gate_open_on_notes: true
+train_only_gate: true
+gate_loss: 1.0
+gate_open_loss: 1.0
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 300
+group_by_task: true
+eval_records: ./data/datasets/memory_persona/eval-persona.jsonl,./data/datasets/memory_key/eval-key-written.jsonl,./data/datasets/memory_key/eval-key-ultrachat.jsonl,./data/datasets/memory_key/eval-key-domain.jsonl,./data/datasets/memory_key/eval-key-long12k.jsonl,./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-mixed-chat.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 600
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: warmup_stable_decay
+lr_scheduler_kwargs:
+  num_decay_steps: 200
+  decay_type: linear
+warmup_steps: 50
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-persona-gate
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

@@ -1,0 +1,51 @@
+# memory/recipes/mini-memory-l3-slots.yaml on self-study episodes: the first session is a text of 100 to 450 words
+# (an UltraChat transcript or first reply, memory.study_texts), and the second session asks the questions Mini wrote
+# about it (memory.self_study). The answers are trained toward the base model that reads the text before the question
+# (answer_target teacher), so the memory learns to keep what a reader of the text would answer from, in 64 vectors.
+# The files: memory.study_texts for --split train and eval, then memory.self_study over each into
+# data/datasets/memory_study/{train,eval}-study.jsonl. In the Halo image ($RUN_DIR is the run's folder):
+#   python -m memory.train memory/recipes/mini-memory-l3-slots-study.yaml --output_dir=$RUN_DIR/output
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: true
+
+# --- Episodes: memory.self_study records (see the header) ---
+dataset: ./data/datasets/memory_study/train-study.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: slots
+memory_slots: 64
+answer_target: teacher
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 250
+eval_records: ./data/datasets/memory_study/eval-study.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 3000
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 2
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 100
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-slots-study
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

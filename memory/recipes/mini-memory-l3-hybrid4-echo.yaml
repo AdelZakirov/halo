@@ -1,0 +1,66 @@
+# memory/recipes/mini-memory-l3-hybrid4.yaml with the matrix written from a second copy of the notes (echo, as in
+# memory/recipes/mini-memory-l3-echo.yaml) and fact episodes from train-f16-vf-chat.jsonl, where 44% of the values come
+# before the name. Eval adds the held-out value-first episodes. The file is
+#   { head -n 12000 data/datasets/memory_people/train-f16-vf-chat.jsonl; for i in 1 2 3; do
+#     cat data/datasets/memory_study/train-study.jsonl; done | head -n 12000; } | python3 -c "import random, sys; \
+#     rows = sys.stdin.readlines(); random.Random(0).shuffle(rows); sys.stdout.writelines(rows)" \
+#     > data/datasets/memory_hybrid/train-hybrid-vf.jsonl
+# In the Halo image ($RUN_DIR is the run's folder):
+#   export HALO_INKLING2_COMPILE=1; python -m memory.replicas --logs $RUN_DIR \
+#     memory/recipes/mini-memory-l3-hybrid4-echo.yaml --output_dir=$RUN_DIR/output   # on 4 H200
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+# --- LoRA (L3) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, gate_up_proj, down_proj]
+merge_expert_lora_on_save: true
+
+# --- Episodes: facts (44% value-first) and self-study texts, half each (see the header) ---
+dataset: ./data/datasets/memory_hybrid/train-hybrid-vf.jsonl
+remove_unused_columns: false
+max_length: 4096
+
+# --- Memory (memory.mini.MemoryArguments) ---
+memory_mode: hybrid
+memory_slots: 64
+answer_target: teacher_for_study
+memory_layer: 11
+facts: 16
+memory_heads: 8
+key_dim: 128
+value_dim: 128
+key_shift: true
+tie_query_key: true
+echo: true
+write_check: both
+write_loss: 1.0
+chat_loss: 1.0
+memory_learning_rate: 1.0e-03
+eval_episodes: 64
+eval_every: 500
+group_by_task: true
+eval_records: ./data/datasets/memory_people/eval-f16-chat.jsonl,./data/datasets/memory_people/eval-f16-vf-chat.jsonl,./data/datasets/memory_study/eval-study.jsonl
+
+# --- Steps, optimizer & LR ---
+max_steps: 6000
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 100
+weight_decay: 0.0
+seed: 0
+
+# --- Checkpointing & logging ---
+output_dir: checkpoints/mini-memory-l3-hybrid4-echo
+save_strategy: "no"
+eval_strategy: "no"
+logging_steps: 10
+report_to: none

@@ -56,7 +56,7 @@ Mention these only to confirm, not as new advice:
 - **MoE/EP, fits without GC →** turn **gradient checkpointing off**, the largest single lever in the EP
   feature A/B, at a much larger activation footprint
   ([the A/B](../../agent-docs/optimization/throughput-benchmarks.md#where-the-ep-steps-time-goes)).
-  On packed SFT rows `gradient_checkpointing_plan: auto` measures whether it fits and checkpoints only the
+  On SFT rows packed or all one length `gradient_checkpointing_plan: auto` measures whether it fits and checkpoints only the
   layers the memory needs ([GradientCheckpointingPlanCallback](../../agent-docs/training-methods/callbacks.md#gradientcheckpointingplancallback)).
 - **MoE, small model fits in FSDP →** prefer **FSDP (ep1) over EP** (no all-to-all); use EP only when
   FSDP OOMs ([Maximizing achieved TFLOPS](../../agent-docs/optimization/throughput-benchmarks.md#maximizing-achieved-tflops)).

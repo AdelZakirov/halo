@@ -1,10 +1,11 @@
 #!/usr/bin/env python
-"""Inkling 2 on ``inkling2_relative_flex``: the tiny model's logits and parameter gradients match the eager path on a
-batch whose rows outrun the sliding window and the relative extent and one of which is left-padded, at 48 and at 300
-tokens; a packed row of three documents scores each document as that document alone, in its logits and its gradients;
-the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 tokens;
-one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager; and
-at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's."""
+"""Inkling 2 on ``inkling2_relative_flex``, on the relative-logit kernel where it runs and on FlexAttention elsewhere:
+the tiny model's logits and parameter gradients match the eager path on a batch whose rows outrun the sliding window and
+the relative extent and one of which is left-padded, at 48 and at 300 tokens; a packed row of three documents scores
+each document as that document alone, in its logits and its gradients; the tiny Inkling-2-Mini, whose looped layers run
+three times, does both at 48 tokens; one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster
+and in less memory than eager; at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than
+the bf16 eager attention's; and one bf16 call over a padded batch scores each row as that row alone."""
 
 import time
 
@@ -181,7 +182,7 @@ def check_speed_and_memory() -> None:
         q.grad = k.grad = v.grad = rel.grad = sinks.grad = None
     log(
         f"  8,192 tokens fwd+bwd: eager {times['eager'][0]:.1f} ms / {times['eager'][1]:.1f} GiB peak, "
-        f"flex {times['flex'][0]:.1f} ms / {times['flex'][1]:.1f} GiB peak"
+        f"{INKLING2_RELATIVE_FLEX} {times['flex'][0]:.1f} ms / {times['flex'][1]:.1f} GiB peak"
     )
     assert times["flex"][0] < times["eager"][0], "flex is slower than eager"
     assert times["flex"][1] < times["eager"][1], "flex peaks above eager"
@@ -189,7 +190,7 @@ def check_speed_and_memory() -> None:
 
 def check_bf16_against_fp64() -> None:
     """One full-attention call at Inkling-2-Small's head shape (48 query and 8 KV heads of 128, relative extent 1024),
-    2,048 tokens. The bf16 kernel call takes ``_KERNEL_OPTIONS``, which the fp32 tiny model does not reach."""
+    2,048 tokens. The bf16 kernel call takes the device's tiles, which the fp32 tiny model does not reach."""
     heads, kv_heads, head_dim, extent, length = 48, 8, 128, 1024, 2048
     generator = torch.Generator(device=DEV).manual_seed(4)
     shapes = {
@@ -219,7 +220,10 @@ def check_bf16_against_fp64() -> None:
         }
         del got
     for name in reference:
-        log(f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, flex {errors['flex'][name]:.2e}")
+        log(
+            f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, "
+            f"{INKLING2_RELATIVE_FLEX} {errors['flex'][name]:.2e}"
+        )
     assert all(torch.isfinite(tensor).all() for tensor in reference.values()), "premise: a finite reference"
     gradients = [name for name in reference if name != "output"]
     flex_error, eager_error = (sum(errors[label][name] for name in gradients) for label in ("flex", "eager"))
@@ -227,6 +231,51 @@ def check_bf16_against_fp64() -> None:
         f"flex gradients are further from fp64 than eager's: summed relative error {flex_error:.2e} against "
         f"{eager_error:.2e}"
     )
+
+
+def check_batch_rows_are_the_rows_alone() -> None:
+    """bf16 at Inkling-2-Mini's head shape (24 query and 8 KV heads of 128, relative extent 1024), three rows of 1,500
+    tokens, one left-padded: the one kernel call over the batch gives each row the output and gradients that row
+    gets called alone, bit for bit."""
+    heads, kv_heads, head_dim, extent, length, batch = 24, 8, 128, 1024, 1500, 3
+    generator = torch.Generator(device=DEV).manual_seed(5)
+    shapes = {
+        "query": (batch, heads, length, head_dim),
+        "key": (batch, kv_heads, length, head_dim),
+        "value": (batch, kv_heads, length, head_dim),
+        # Laid out as the relative-logits patch emits it, [batch, q_len, heads, rel_extent] transposed.
+        "relative": (batch, length, heads, extent),
+        "sinks": (batch, heads, length, 1),
+    }
+    inputs = {
+        name: torch.randn(*shape, device=DEV, dtype=torch.bfloat16, generator=generator)
+        for name, shape in shapes.items()
+    }
+    attention_mask = torch.ones(batch, length, dtype=torch.long, device=DEV)
+    attention_mask[1, :300] = 0
+    grad_output = torch.randn(batch, length, heads, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+
+    def output_and_gradients(rows: slice) -> dict[str, torch.Tensor]:
+        leaves = {name: tensor[rows].clone().requires_grad_() for name, tensor in inputs.items()}
+        out, _ = inkling2_relative_flex_attention(
+            _Layer(),
+            leaves["query"],
+            leaves["key"],
+            leaves["value"],
+            attention_mask[rows],
+            scaling=head_dim**-0.5,
+            position_bias=leaves["relative"].transpose(1, 2),
+            sinks=leaves["sinks"],
+        )
+        out.backward(grad_output[rows])
+        return {"output": out.detach(), **{name: leaf.grad for name, leaf in leaves.items()}}
+
+    together = output_and_gradients(slice(None))
+    for row in range(batch):
+        alone = output_and_gradients(slice(row, row + 1))
+        for name, tensor in alone.items():
+            assert torch.equal(tensor, together[name][row : row + 1]), f"row {row}: the batch call's {name} differs"
+    log(f"  {batch} rows of {length} tokens: one call over the batch matches each row alone bit for bit")
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)
@@ -243,6 +292,7 @@ def run(ctx) -> dict:
     )
     record_check(checks, "speed_and_memory", check_speed_and_memory)
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
+    record_check(checks, "batch_rows_are_the_rows_alone", check_batch_rows_are_the_rows_alone)
     return {"checks": checks}
 
 
