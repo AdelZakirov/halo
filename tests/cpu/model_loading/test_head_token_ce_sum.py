@@ -75,11 +75,11 @@ def test_the_fused_kernel_runs_on_a_gpu_tensor_and_leaves_a_frozen_head_out(mode
     """The call the kernel gets, on a stand-in CUDA tensor: the weight detached, and an empty plane kept away from it."""
     seen = []
 
-    def kernel(hidden, weight, targets, bias, **kwargs):
+    def kernel(hidden, weight, targets, bias, kept, **kwargs):
         seen.append((weight.requires_grad, targets.numel()))
-        return type("Result", (), {"loss": hidden.sum() * 0, "predicted_tokens": targets})()
+        return hidden.sum() * 0, None, None, targets
 
-    monkeypatch.setattr(cross_entropy, "liger_fused_linear_cross_entropy", kernel)
+    monkeypatch.setattr(cross_entropy, "_fused_linear_cross_entropy", kernel)
     hidden, targets = _rows(model)
 
     class _OnGpu(torch.Tensor):

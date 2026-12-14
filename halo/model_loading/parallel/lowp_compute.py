@@ -1,16 +1,19 @@
 """Apply a :class:`~halo.kernels.lowp.spec.LowpSpec` after EP patching, before FSDP2 wrapping: EP expert compute and
-dense MLP projections go low precision; attention, embeddings, ``lm_head``, norms and the kept end blocks stay bf16."""
+dense MLP projections go low precision; attention, embeddings, ``lm_head``, norms and the kept end blocks stay bf16.
+``HALO_FROZEN_EXPERTS_FP8`` puts a family's frozen experts on DeepGEMM's FP8 FFN instead, with no config change."""
 
 from __future__ import annotations
 
 import logging
 
+import torch
 import torch.nn as nn
 from transformers.distributed.parallel_utils import ALL_PARALLEL_STYLES, _get_parameter_plan
 
 from halo.distributed.expert_parallel.moe_layer.layer import EPMoELayerBase
 from halo.distributed.mesh import model_tp_mesh
 from halo.distributed.tensor_parallel.local_linears import LINEAR_TP_STYLES, install_local_forward
+from halo.env import env_flag
 from halo.kernels.lowp.deepgemm import verify_deepgemm, verify_finite_mxfp4_weights
 from halo.kernels.lowp.linear import LowPrecisionLinear
 from halo.kernels.lowp.quantization import FORMAT_BLOCK_SIZE
@@ -266,3 +269,30 @@ def apply_lowp_compute(model: nn.Module, lowp: LowpSpec, *, expert_weight_cachea
         sorted(kept),
     )
     return {"precision": precision, "moe_layers": moe_count, "dense_linears": dense_count, "kept_blocks": sorted(kept)}
+
+
+def uses_frozen_experts_fp8() -> bool:
+    return env_flag("HALO_FROZEN_EXPERTS_FP8")
+
+
+def apply_frozen_experts_fp8(model: nn.Module, lowp: LowpSpec) -> int:
+    """Put every EP layer's experts on its family's frozen FP8 FFN for the run and return how many layers moved, the
+    freed bf16 experts handed back to the driver. Raises before any layer moves where ``lowp_precision`` also sets the
+    experts' precision, where the model has no EP layer, or where a layer's family has no such path."""
+    if lowp.enabled:
+        raise ValueError(
+            f"HALO_FROZEN_EXPERTS_FP8 sets the experts' precision, and so does lowp_precision={lowp.precision!r} in "
+            f"the config. Unset one of them."
+        )
+    layers = [module for module in model.modules() if isinstance(module, EPMoELayerBase)]
+    refused = sorted({type(layer).__name__ for layer in layers if not layer.SUPPORTS_FROZEN_FP8_EXPERTS})
+    if not layers or refused:
+        raise ValueError(
+            f"HALO_FROZEN_EXPERTS_FP8 runs the frozen experts of Inkling 2's EP layers, but this model has "
+            f"{refused or 'no EP layer'}. Unset it for this model."
+        )
+    for layer in layers:
+        layer.apply_frozen_fp8_experts()
+    torch.cuda.empty_cache()
+    logger.info("HALO_FROZEN_EXPERTS_FP8: %d EP layers run their frozen experts on DeepGEMM's FP8 FFN", len(layers))
+    return len(layers)

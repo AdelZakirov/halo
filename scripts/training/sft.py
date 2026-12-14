@@ -511,6 +511,7 @@ def main():
         generate_callback=generate_callback,
         packed_rows=_packs_rows(sft_config, metadata),
         multimodal_rows=is_vlm,
+        train_dataset=train_dataset,
     )
     if token_run:
         callbacks.append(TokenMixCheckpointCallback(token_mix.fingerprint()))

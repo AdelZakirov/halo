@@ -24,7 +24,7 @@ REFERENCE_AMAX_FLOOR, GRADIENT_AMAX_FLOOR = 1e-4, 0.0
 
 
 @triton.jit
-def _ue8m0_scale(amax, FLOOR: tl.constexpr, FMAX: tl.constexpr):
+def ue8m0_scale(amax, FLOOR: tl.constexpr, FMAX: tl.constexpr):
     """``ceil_to_ue8m0(max(amax, FLOOR) / FMAX)`` and its reciprocal, both powers of two built from the exponent bits;
     the exponent clamp keeps an all-zero group's scale a normal float."""
     bits = tl.math.div_rn(tl.maximum(amax, FLOOR), FMAX).to(tl.int32, bitcast=True)
@@ -56,11 +56,64 @@ def _rows_kernel(
     x = tl.load(
         x_ptr + src[:, None] * x_stride + c[None, :], mask=(src >= 0)[:, None] & (c < k)[None, :], other=0.0
     ).to(tl.float32)
-    scale, inv = _ue8m0_scale(tl.max(tl.abs(x), axis=1), FLOOR, FMAX)
+    scale, inv = ue8m0_scale(tl.max(tl.abs(x), axis=1), FLOOR, FMAX)
     q = mul_rn(x, inv[:, None]).to(tl.float8e4nv)
     r64 = r.to(tl.int64)
     tl.store(out_ptr + r64[:, None] * width + c[None, :], q, mask=(r < rows)[:, None] & (c < width)[None, :])
     tl.store(sf_ptr + r64 * tl.num_programs(1) + tl.program_id(1), scale, mask=r < rows)
+
+
+@triton.jit
+def store_packed_ue8m0(sf_ptr, scale, row, live, group, groups: tl.constexpr, sf_rows):
+    """Store the exponent byte of each UE8M0 ``scale`` of ``row`` at 128-wide ``group`` into DeepGEMM's packed SM100
+    layout, int32 ``[ceil(groups / 4), sf_rows]`` holding four groups' bytes low first; the last group also zeroes the
+    word's unused bytes."""
+    byte_ptr = sf_ptr.to(tl.pointer_type(tl.uint8))
+    word = (group // 4 * sf_rows + row) * 4
+    tl.store(byte_ptr + word + group % 4, ((scale.to(tl.int32, bitcast=True) >> 23) & 0xFF).to(tl.uint8), mask=live)
+    if group == groups - 1:
+        for pad in tl.static_range(1, 4):
+            if (groups - 1) % 4 + pad < 4:
+                tl.store(byte_ptr + word + (group % 4 + pad), tl.zeros_like(row).to(tl.uint8), mask=live)
+
+
+def packed_ue8m0_scales(rows: int, groups: int, device: torch.device) -> torch.Tensor:
+    """Storage for :func:`store_packed_ue8m0`: int32 ``[ceil(groups / 4), rows]``, ``rows`` a multiple of 4 (TMA's
+    16-byte alignment)."""
+    return torch.empty((triton.cdiv(groups, 4), rows), dtype=torch.int32, device=device)
+
+
+@triton.jit
+def _token_rows_kernel(
+    x_ptr,
+    token_rows_ptr,
+    out_ptr,
+    sf_ptr,
+    tokens,
+    k,
+    capacity,
+    x_stride,
+    TOP_K: tl.constexpr,
+    GROUPS: tl.constexpr,
+    ROWS: tl.constexpr,
+    TILE: tl.constexpr,
+    FLOOR: tl.constexpr,
+    FMAX: tl.constexpr,
+):
+    t = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    group = tl.program_id(1)
+    c = group * TILE + tl.arange(0, TILE)
+    live = t < tokens
+    x = tl.load(
+        x_ptr + t.to(tl.int64)[:, None] * x_stride + c[None, :], mask=live[:, None] & (c < k)[None, :], other=0.0
+    ).to(tl.float32)
+    scale, inv = ue8m0_scale(tl.max(tl.abs(x), axis=1), FLOOR, FMAX)
+    q = mul_rn(x, inv[:, None]).to(tl.float8e4nv)
+    for slot in tl.static_range(TOP_K):
+        row = tl.load(token_rows_ptr + t.to(tl.int64) * TOP_K + slot, mask=live, other=capacity)
+        routed = row < capacity
+        tl.store(out_ptr + row.to(tl.int64)[:, None] * k + c[None, :], q, mask=routed[:, None] & (c < k)[None, :])
+        store_packed_ue8m0(sf_ptr, scale, row, routed, group, GROUPS, capacity)
 
 
 @triton.jit
@@ -82,7 +135,7 @@ def _tiles_kernel(
     x = tl.load(
         x_ptr + src[:, None] * x_stride + c[None, :], mask=(src >= 0)[:, None] & (c < cols)[None, :], other=0.0
     ).to(tl.float32)
-    scale, inv = _ue8m0_scale(tl.max(tl.abs(x), axis=0), FLOOR, FMAX)
+    scale, inv = ue8m0_scale(tl.max(tl.abs(x), axis=0), FLOOR, FMAX)
     q = mul_rn(x, inv[None, :]).to(tl.float8e4nv)
     tl.store(out_ptr + r[:, None] * cols + c[None, :], q, mask=(c < cols)[None, :])
     tl.store(sf_ptr + tl.program_id(0).to(tl.int64) * cols + c, scale, mask=c < cols)
@@ -102,7 +155,7 @@ def _blocks_kernel(
     mask = (rk < k)[:, None] & (rn < n)[None, :]
     w = tl.load(w_ptr + e * s_e + rk[:, None].to(tl.int64) * s_k + rn[None, :] * s_n, mask=mask, other=0.0)
     w = w.to(tl.float32)
-    scale, inv = _ue8m0_scale(tl.max(tl.max(tl.abs(w), axis=1), axis=0), FLOOR, FMAX)
+    scale, inv = ue8m0_scale(tl.max(tl.max(tl.abs(w), axis=1), axis=0), FLOOR, FMAX)
     q = mul_rn(w, tl.broadcast_to(inv, (TILE, TILE))).to(tl.float8e4nv)
     tl.store(out_ptr + e * k * n + rk[:, None].to(tl.int64) * n + rn[None, :], q, mask=mask)
     tl.store(sf_ptr + (e * tl.num_programs(1) + tl.program_id(1)) * tl.num_programs(0) + tl.program_id(0), scale)
@@ -149,7 +202,7 @@ def _fp4_rows_kernel(
     x = tl.reshape(tl.trans(w.to(tl.float32)), (BN, BK // GROUP, GROUP))
     # x - x is NaN exactly where x is NaN or inf; only such blocks touch the flag, so it sees no contention.
     tl.atomic_max(nonfinite_ptr, 1, mask=tl.sum(((x - x) != 0).to(tl.int32)) > 0)
-    scale, inv = _ue8m0_scale(tl.max(tl.abs(x), axis=2), FLOOR, FMAX)
+    scale, inv = ue8m0_scale(tl.max(tl.abs(x), axis=2), FLOOR, FMAX)
     codes = tl.reshape(
         _e2m1_codes(mul_rn(x, tl.broadcast_to(inv[:, :, None], (BN, BK // GROUP, GROUP)))), (BN, BK // 2, 2)
     )
@@ -177,6 +230,25 @@ def cast_rows_to_fp8(
         ROWS=_ROWS_PER_PROGRAM, TILE=TILE, FLOOR=amax_floor, FMAX=E4M3_MAX, num_warps=_ROWS_WARPS,
     )  # fmt: skip
     return out, sf
+
+
+def cast_token_rows_to_fp8(
+    x: torch.Tensor, token_rows: torch.Tensor, capacity: int, amax_floor: float = REFERENCE_AMAX_FLOOR
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``cast_rows_to_fp8`` of the rows ``token_rows`` ``[T, top_k]`` names (``capacity`` for a slot with none), each
+    token cast once and written to its rows: the same e4m3 bytes and scales on every routed row; other rows are left
+    unwritten. Scales come packed as DeepGEMM's SM100 kernels read them, int32 ``[capacity, ceil(K / 512)]`` with unit
+    row stride, so the GEMM runs no transform of its own."""
+    x = x.contiguous()
+    tokens, k = x.shape
+    groups = triton.cdiv(k, TILE)
+    out = x.new_empty(capacity, k, dtype=torch.float8_e4m3fn)
+    sf = packed_ue8m0_scales(capacity, groups, x.device)
+    _token_rows_kernel[(triton.cdiv(tokens, _ROWS_PER_PROGRAM), groups)](
+        x, token_rows, out, sf, tokens, k, capacity, x.stride(0), TOP_K=token_rows.shape[1], GROUPS=groups,
+        ROWS=_ROWS_PER_PROGRAM, TILE=TILE, FLOOR=amax_floor, FMAX=E4M3_MAX, num_warps=_ROWS_WARPS,
+    )  # fmt: skip
+    return out, sf.t()
 
 
 def cast_tiles_to_fp8(

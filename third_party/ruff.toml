@@ -1,0 +1,2 @@
+# The trees here keep their projects' own style: Halo's lint and format rules do not apply.
+exclude = ["*"]

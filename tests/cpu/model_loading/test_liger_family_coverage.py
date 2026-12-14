@@ -68,6 +68,10 @@ UNDECLARABLE_NORMS = {
 # family computes.
 CANONICAL_GLU_ATTRIBUTES = {"down_proj", "act_fn", "gate_proj", "up_proj"}
 
+# The attribute a head's forward applies between ``lm_head`` and the loss for each ``HeadTransform`` field, which the
+# fused loss applies itself (Cohere's ``logit_scale``, Inkling 2's ``logit_softcap`` module).
+HEAD_TRANSFORM_ATTRIBUTES = {"logit_scale": "logit_scale", "softcap": "logit_softcap"}
+
 
 def _roster_model_types() -> set[str]:
     return set(moe_model_types())
@@ -345,10 +349,13 @@ def test_the_glu_check_rejects_a_scaled_or_clamped_body():
 
 
 def _declared_head_attributes(spec, head_class_name: str) -> set[str]:
-    """Specs resolve by class name, so a bare class of that name stands in for the native or remote head."""
+    """The head's own attributes for each transform field it declares. Specs resolve by class name, so a bare class of
+    that name stands in for the native or remote head."""
     head_class = type(head_class_name, (), {})
     transform = resolve_head_transform_spec(head_class).transform(CONFIG_MAPPING[spec.model_types[0]]())
-    return {"logit_scale"} if transform.logit_scale is not None else set()
+    return {
+        attribute for field, attribute in HEAD_TRANSFORM_ATTRIBUTES.items() if getattr(transform, field) is not None
+    }
 
 
 def test_declared_heads_do_nothing_the_fused_loss_would_drop(subtests):
@@ -434,6 +441,7 @@ import inspect, sys, torch
 from transformers import AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, TINY_INKLING2_TEXT
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
@@ -448,12 +456,15 @@ for model_type, tiny in (
     ("glm4_moe_lite", TINY_GLM4_MOE_LITE_CONFIG),
     ("nemotron_h", TINY_NEMOTRON_H_CONFIG),
     ("qwen4_exp_text", TINY_QWEN4_EXP_CONFIG),
+    ("inkling2_text", TINY_INKLING2_TEXT),
+    ("inkling2_loop_text", TINY_INKLING2_LOOP_TEXT),
 ):
     config = CONFIG_MAPPING[model_type](**{**tiny, "attn_implementation": "eager"})
     torch.manual_seed(0)
     reference = AutoModelForCausalLM.from_config(config).float()
     reference.train()
-    input_ids = torch.randint(0, config.vocab_size, (2, 16))
+    # The head's rows, which a vocabulary cut leaves below `vocab_size`.
+    input_ids = torch.randint(0, reference.get_output_embeddings().out_features, (2, 16))
     reference_out = reference(input_ids=input_ids, labels=input_ids.clone())
     reference_out.loss.backward()
     reference_grads = {n: p.grad.clone() for n, p in reference.named_parameters() if p.grad is not None}

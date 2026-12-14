@@ -4,7 +4,8 @@
 A host sync per MoE layer drains the launch queue, 60 stalls per forward at 60 layers; ``bincount`` and ``nonzero`` are
 the offenders. Each device-sized reference must trip the same detector. A rank first loading a kernel in a later step
 holds up its peers' next collective. The expert-bias backward is the known limit: cuBLAS picks its kernel by the
-receive's length.
+receive's length. The counting sort's checks run again on its small blocks (``HALO_MOE_ROUTE_SORT_SMALL_BLOCKS``), and
+at Inkling-2-Mini's routing from 1,024 to 20,480 tokens both blocks give the same integers and weights.
 """
 
 import contextlib
@@ -12,6 +13,7 @@ import json
 import os
 import tempfile
 from functools import partial
+from unittest import mock
 
 import torch
 from torch.profiler import ProfilerActivity, profile, record_function
@@ -49,6 +51,7 @@ from tests.common.route_sort_reference import (
 )
 from tests.common.tiny_models import TINY_MOE_FAMILIES, tiny_family_model
 
+SMALL_BLOCKS_KNOB = "HALO_MOE_ROUTE_SORT_SMALL_BLOCKS"
 EXPERTS_PER_RANK = 8
 TOP_K = 4
 NUM_TOKENS = 512
@@ -178,6 +181,9 @@ def run(ctx):
     )
 
     checks |= check_counting_sort(device)
+    with mock.patch.dict(os.environ, {SMALL_BLOCKS_KNOB: "1"}):
+        checks |= {f"small_blocks_{name}": ok for name, ok in check_counting_sort(device).items()}
+    checks["small_blocks_match_at_inkling_shapes"] = check_small_blocks_match(device)
     checks |= check_lazy_loads()
     checks |= check_grouped_gemm_lazy_loads()
     checks |= check_loop(device)
@@ -194,6 +200,22 @@ def trips_the_detector(fn) -> bool:
     finally:
         torch.cuda.synchronize()
     return False
+
+
+def check_small_blocks_match(device) -> bool:
+    """Top-8 of 128 experts at ep_size 1 over one to forty small blocks: every output of both blocks equal."""
+    generator = torch.Generator(device=device).manual_seed(11)
+    for tokens in (1024, 20480):
+        experts = torch.rand(tokens, 128, device=device, generator=generator).topk(8, dim=-1).indices
+        weights = torch.rand(tokens, 8, device=device, generator=generator)
+        runs = []
+        for small in ("0", "1"):
+            with mock.patch.dict(os.environ, {SMALL_BLOCKS_KNOB: small}):
+                runs.append(sort_routing_by_expert(experts, weights, 128, None))
+        if not all(torch.equal(a, b) for a, b in zip(*runs, strict=True)):
+            log(f"[small blocks] {tokens} tokens: the sorts differ")
+            return False
+    return True
 
 
 def check_counting_sort(device) -> dict[str, bool]:

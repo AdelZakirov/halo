@@ -71,7 +71,7 @@ EP/ETP-only.
 - `attn_implementation: sdpa`. Inkling has no FA dispatch, and the Blackwell auto-select would fall back per rank. Every attention call carries the dense relative bias, which the class declares by not being backend-compatible, so the sliding layers stay on SDPA rather than `sdpa_flex_sliding`.
 - `pad_token: "<|unused|>"`. The tokenizer ships no pad token, and id 199998 is a dedicated special token that never appears in text.
 
-Liger covers Inkling's RMSNorm and cross-entropy (the config runs it). Its MLP and head stay eager: `InklingMLP` scales its output by a trained `global_scale`, and the head divides by `logits_mup_width_multiplier` and truncates to `unpadded_vocab_size` before the loss. There is no rotary to fuse: position enters as a learned relative-logit bias.
+Liger covers Inkling's RMSNorm and cross-entropy (the config runs it). Its MLP and head stay eager: `InklingMLP` scales its output by a trained `global_scale`, and no test compares the head, which divides by `logits_mup_width_multiplier` and truncates to `unpadded_vocab_size`, with the fused loss. There is no rotary to fuse: position enters as a learned relative-logit bias.
 
 That division and cut are the family's declared head transform (`halo/models/head_transform.py`), so offline GRPO's `use_chunked_grpo_logprobs` sweep applies them too.
 

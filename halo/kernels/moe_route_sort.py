@@ -8,12 +8,17 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 
+from halo.env import env_flag
 from halo.kernels.histogram import sync_free_bincount
 from halo.kernels.moe_permute import build_inv_map
 
 # Whole rows of the padded top_k, so every slot of a row lands in the one program that builds its ``inv_map``.
 _BLOCK_SLOTS = 1024
 _LANE_BITS = (_BLOCK_SLOTS - 1).bit_length()
+# The block under ``HALO_MOE_ROUTE_SORT_SMALL_BLOCKS``: each program sorts half the slots, so a 1,024-token receive at
+# top-8 runs 16 programs instead of 8. The fastest of 128 to 1,024 on an H200 from 4,096 to 20,480 tokens at top-8
+# over 128 experts, and within 7% of the fastest below.
+SMALL_BLOCK_SLOTS = 512
 # Elements of one scan tile, blocks x padded local experts.
 _SCAN_TILE = 2048
 RECEIVE_COUNTS_DISAGREE = "DeepEP receive counts disagree with the received expert ids"
@@ -135,7 +140,8 @@ class _CountingSort(torch.autograd.Function):
         n_rows, top_k = experts.shape
         device = experts.device
         k_pad = triton.next_power_of_2(top_k)
-        rows = _BLOCK_SLOTS // k_pad
+        slots = SMALL_BLOCK_SLOTS if env_flag("HALO_MOE_ROUTE_SORT_SMALL_BLOCKS") else _BLOCK_SLOTS
+        rows = slots // k_pad
         e_pad = triton.next_power_of_2(num_local_experts)
         n_blocks = triton.cdiv(n_rows, rows)
         n_valid = n_rows * top_k if counts is None else sum(counts)

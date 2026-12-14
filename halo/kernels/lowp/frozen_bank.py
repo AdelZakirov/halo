@@ -13,11 +13,10 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.autograd import Function
 
-from halo.kernels.grouped_mm import grouped_mm_grads
-from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCK, dequantize_bank_triton, supports_fused_dequant
+from halo.kernels.grouped_mm import grouped_mm_grads, rows_grouped_mm
+from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCKS, dequantize_bank_triton, supports_fused_dequant
 from halo.kernels.lowp.quantization import FORMAT_BLOCK_SIZE, BlockScaledTensor, dequantize
 from halo.kernels.lowp.spec import QuantFormat
 from halo.log import warn_once
@@ -38,16 +37,20 @@ _eager_cuda_banks_warned: set[tuple[QuantFormat, int]] = set()
 class FrozenExpertBank:
     """``data``: ``[E, N, K/2]`` uint8 nibbles (NVFP4) or ``[E, N, K]`` e4m3 (MXFP8); ``scales``: one per block along
     ``K``; ``global_scale``: NVFP4's fp32 scale per expert, ``[E]``, or per expert and row group, ``[E, G]``, which
-    splits each expert's ``N`` rows into ``G`` equal groups in order (a fused gate/up's two halves)."""
+    splits each expert's ``N`` rows into ``G`` equal groups in order (a fused gate/up's two halves), multiplied into
+    each code's product with its block scale under ``global_scale_last`` (see ``BlockScaledTensor``)."""
 
     quant_format: QuantFormat
     data: torch.Tensor
     scales: torch.Tensor
     global_scale: torch.Tensor | None = None
+    global_scale_last: bool = False
 
     def __post_init__(self) -> None:
         if self.quant_format not in ("nvfp4", "mxfp8"):
             raise ValueError(f"frozen expert banks hold nvfp4 or mxfp8, got {self.quant_format!r}")
+        if self.global_scale_last and self.quant_format != "nvfp4":
+            raise ValueError(f"global_scale_last orders NVFP4's global scale; an {self.quant_format} bank has none")
         expected_scales = (*self.data.shape[:-1], self.in_features // FORMAT_BLOCK_SIZE[self.quant_format])
         actual_global = None if self.global_scale is None else tuple(self.global_scale.shape)
         if self.quant_format == "mxfp8":
@@ -88,7 +91,11 @@ class FrozenExpertBank:
             with torch.profiler.record_function(f"frozen_bank.dequantize_fused[{self.quant_format}]"):
                 global_scale = None if self.global_scale is None else self.global_scale[start:end]
                 return dequantize_bank_triton(
-                    self.data[start:end], self.scales[start:end], global_scale, self.quant_format
+                    self.data[start:end],
+                    self.scales[start:end],
+                    global_scale,
+                    self.quant_format,
+                    global_scale_last=self.global_scale_last,
                 )
         if self.data.is_cuda:
             warn_once(
@@ -99,7 +106,7 @@ class FrozenExpertBank:
                 "multiple of %d.",
                 self.quant_format,
                 self.in_features,
-                FUSED_DEQUANT_BLOCK,
+                FUSED_DEQUANT_BLOCKS[-1],
             )
         packed = self.quant_format == "nvfp4"
         out = torch.empty(
@@ -116,6 +123,7 @@ class FrozenExpertBank:
                     packed=packed,
                     pow2_scale=not packed,
                     global_scale=None if self.global_scale is None else self._row_global_scale(lo, hi),
+                    global_scale_last=self.global_scale_last,
                 )
                 out[lo - start : hi - start] = dequantize(chunk)
         return out
@@ -138,24 +146,41 @@ def warm_fused_dequant_kernels(banks: Iterable[FrozenExpertBank]) -> None:
 
 
 def build_frozen_banks(
-    experts: nn.Module, slots: Sequence[FrozenExpertSlot], start: int, end: int, *, already_sharded: bool
+    experts: nn.Module,
+    slots: Sequence[FrozenExpertSlot],
+    start: int,
+    end: int,
+    *,
+    already_sharded: bool,
+    transformers_load_dtype: torch.dtype | None = None,
 ) -> dict[str, FrozenExpertBank]:
     """Experts ``[start, end)`` of the container the load filled per ``slots``, one bank per projection keyed by its
     weight name; ``already_sharded`` when the container holds only this rank's experts. An NVFP4 bank's global scale
-    is the stored one, divided by the slot's denominator where the release stores one."""
+    is the stored one, divided by the slot's denominator where the release stores one. ``transformers_load_dtype``
+    makes each bank dequantize as transformers' dequantizing load at that dtype does: that load reads the global scale
+    and its denominator at the dtype, and multiplies the global last."""
     rows = slice(None) if already_sharded else slice(start, end)
+
+    def stored(name: str) -> torch.Tensor:
+        tensor = experts._buffers[name]
+        return tensor if transformers_load_dtype is None else tensor.to(transformers_load_dtype)
+
     banks = {}
     for slot in slots:
         data, scales = experts._buffers[slot.weight], experts._buffers[slot.scale]
         global_scale = None
         if data.dtype == torch.uint8:
-            global_scale = experts._buffers[slot.global_scale][rows].float()
+            global_scale = stored(slot.global_scale)[rows].float()
             if slot.global_denominator is not None:
-                global_scale = global_scale / experts._buffers[slot.global_denominator].float()
+                global_scale = global_scale / stored(slot.global_denominator).float()
             global_scale = global_scale.contiguous()
         quant_format = "nvfp4" if data.dtype == torch.uint8 else "mxfp8"
         banks[slot.weight] = FrozenExpertBank(
-            quant_format, data[rows].contiguous(), scales[rows].contiguous(), global_scale
+            quant_format,
+            data[rows].contiguous(),
+            scales[rows].contiguous(),
+            global_scale,
+            global_scale_last=transformers_load_dtype is not None and global_scale is not None,
         )
     return banks
 
@@ -166,7 +191,7 @@ class _FrozenBankGroupedMM(Function):
         offs = None if offs is None else offs.to(torch.int32)
         ctx.bank = bank
         ctx.save_for_backward(offs)
-        return F.grouped_mm(mat_a, bank.dequantize_linear().to(mat_a.dtype).transpose(1, 2), offs=offs)
+        return rows_grouped_mm(mat_a, bank.dequantize_linear().to(mat_a.dtype).transpose(1, 2), offs)
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):

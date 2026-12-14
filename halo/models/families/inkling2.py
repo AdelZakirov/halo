@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import math
+from types import MappingProxyType
 
 import torch
 import torch.nn as nn
@@ -13,9 +14,11 @@ import torch.nn.functional as F
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
 
+from halo.env import env_flag
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
+from halo.models.recomputed_inputs import install_recomputed_input_saving, register_recomputable_input
 from halo.models.segment_markers import positions_restart
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
 
@@ -26,11 +29,28 @@ UPSTREAM_GET_RELATIVE_DISTANCE = inkling2_modeling.get_relative_distance
 UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD = inkling2_modeling.Inkling2BlockAttentionResidual.forward
 UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distance
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
+# Each decoder layer class's upstream forward, which a replacement body runs where it takes no call of its own.
+UPSTREAM_DECODER_LAYER_FORWARDS = MappingProxyType(
+    {
+        layer: layer.forward
+        for modeling, prefix, names in (
+            (inkling2_modeling, "Inkling2", ("SlidingDecoderLayer", "FullDecoderLayer")),
+            (
+                inkling2_loop_modeling,
+                "Inkling2Loop",
+                ("SlidingDecoderLayer", "FullDecoderLayer", "SlidingLoopDecoderLayer", "FullLoopDecoderLayer"),
+            ),
+        )
+        for layer in (getattr(modeling, f"{prefix}{name}") for name in names)
+    }
+)
 
 # Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start, and
 # whether a row restarts.
 _CROSSING_TAPS_ATTR = "_inkling2_crossing_taps"
 _RESTARTS_ATTR = "_inkling2_restarts"
+# Set on a message read whose messages a checkpoint saves as the read.
+_RECOMPUTABLE_MESSAGES_ATTR = "_inkling2_recomputable_messages"
 
 
 def _router_forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -106,9 +126,20 @@ def _relative_distance_forward(upstream):
     return get_relative_distance
 
 
+def uses_inkling2_relative_logit_recompute() -> bool:
+    return env_flag("HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE")
+
+
+def _relative_logits(relative_states: torch.Tensor, proj: torch.Tensor) -> torch.Tensor:
+    """``[batch, q_len, num_heads, d_rel]`` states -> ``[batch, num_heads, q_len, rel_extent]`` logits."""
+    return (relative_states @ proj).transpose(1, 2)
+
+
 def _relative_position_bias_forward(upstream):
     """Under ``inkling2_relative_flex``, the ``[batch, heads, q_len, rel_extent]`` logits in place of the dense
-    ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
+    ``[batch, heads, q_len, kv_len]`` bias the eager path adds. Under ``HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE`` a call
+    with gradients registers the logits as the product that made them, which the attention kernel holds in their place
+    until its backward (48 KiB a token at Mini's 24 heads and extent of 1,024)."""
 
     def forward(self, hidden_states, relative_distance, position_ids):
         # A KV-cache decode step has fewer queries than keys and runs the eager attention.
@@ -120,13 +151,15 @@ def _relative_position_bias_forward(upstream):
             return upstream(self, hidden_states, relative_distance, position_ids)
         relative_states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
         relative_states = self.norm(relative_states, position_ids)
-        # relative_states: [batch, q_len, num_heads, d_rel] -> [batch, num_heads, q_len, rel_extent]
-        return (relative_states @ self.proj).transpose(1, 2)
+        logits = _relative_logits(relative_states, self.proj)
+        if torch.is_grad_enabled() and uses_inkling2_relative_logit_recompute():
+            register_recomputable_input(logits, functools.partial(_relative_logits, relative_states, self.proj))
+        return logits
 
     return forward
 
 
-def _decoder_layer_forward(upstream):
+def decoder_layer_forward(upstream):
     """Sets what the layer's patched modules read for this call: whether the relative logits stay compact, and on each
     short convolution the ``position_ids`` of a full-sequence forward (None under a KV cache). Set per layer call, so
     a gradient-checkpoint recompute, which calls the layer again, sets it too, as does each pass of a looped layer."""
@@ -183,7 +216,7 @@ def _has_restart(position_ids: torch.Tensor) -> bool:
     return restarts
 
 
-def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tuple[int, torch.Tensor], ...]:
+def layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tuple[int, torch.Tensor], ...]:
     positions = getattr(convolution, "document_positions", None)
     if positions is None or positions.dim() != 2:
         return ()
@@ -209,7 +242,7 @@ def _short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        taps = () if cache is not None else layer_crossing_taps(self, hidden_states)
         if not taps:
             return upstream(
                 self,
@@ -241,7 +274,7 @@ def _dynamic_short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        taps = () if cache is not None else layer_crossing_taps(self, hidden_states)
         if not taps:
             return upstream(
                 self,
@@ -322,30 +355,65 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     )
     for name in decoder_layers:
         layer = cls(name)
-        patch_layer_forward(layer, _decoder_layer_forward(layer.forward))
+        patch_layer_forward(layer, decoder_layer_forward(layer.forward))
 
 
 def apply_inkling2_patches() -> None:
-    """Inkling 2's and Inkling-2-Mini's modules, each patched once."""
+    """Inkling 2's and Inkling-2-Mini's modules, each patched once: a later call leaves every class as it finds it,
+    so a forward replaced after the first call stays."""
     _patch_module(inkling2_modeling, "Inkling2", ("SlidingDecoderLayer", "FullDecoderLayer"))
+    if inkling2_loop_modeling.Inkling2LoopTopKRouter.forward is _router_forward:
+        return
     message_residual = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual
     message_gate = inkling2_loop_modeling.Inkling2LoopMessageGate
-    if message_residual.forward is not _message_attention_residual_forward:
-        verify_upstream_parameters(
-            message_residual.forward,
-            ("self", "block_states", "partial_block_states", "loop_layer_idx"),
-            "_message_attention_residual_forward",
-        )
-        verify_upstream_parameters(message_gate.forward, ("self", "hidden_states", "message"), "_message_gate_forward")
+    verify_upstream_parameters(
+        message_residual.forward,
+        ("self", "block_states", "partial_block_states", "loop_layer_idx"),
+        "_message_attention_residual_forward",
+    )
+    verify_upstream_parameters(message_gate.forward, ("self", "hidden_states", "message"), "_message_gate_forward")
     _patch_module(
         inkling2_loop_modeling,
         "Inkling2Loop",
         ("SlidingDecoderLayer", "FullDecoderLayer", "SlidingLoopDecoderLayer", "FullLoopDecoderLayer"),
     )
-    if message_residual.forward is not _message_attention_residual_forward:
-        patch_layer_forward(message_residual, _message_attention_residual_forward)
-        patch_layer_forward(message_gate, _message_gate_forward)
+    patch_layer_forward(message_residual, _message_attention_residual_forward)
+    patch_layer_forward(message_gate, _message_gate_forward)
     # A later pass hands each looped layer its messages as an fp32 positional input, which one process keeps fp32. The
     # FSDP2 wrap's forward-input cast would round them to the run dtype at every looped layer, so it is left off.
     for name in ("SlidingLoopDecoderLayer", "FullLoopDecoderLayer"):
         setattr(getattr(inkling2_loop_modeling, f"Inkling2Loop{name}"), FP32_INTERLAYER_RESIDUAL_ATTR, True)
+
+
+def uses_inkling2_message_recompute() -> bool:
+    return env_flag("HALO_INKLING2_MESSAGE_RECOMPUTE")
+
+
+def _recomputable_messages_forward(forward):
+    """``forward``, the message read, with its messages registered as the call that made them."""
+
+    @functools.wraps(forward)
+    def recomputable(self, block_states, partial_block_states, loop_layer_idx):
+        messages = forward(self, block_states, partial_block_states, loop_layer_idx)
+        if torch.is_grad_enabled():
+            register_recomputable_input(
+                messages, functools.partial(forward, self, block_states, partial_block_states, loop_layer_idx)
+            )
+        return messages
+
+    setattr(recomputable, _RECOMPUTABLE_MESSAGES_ATTR, True)
+    return recomputable
+
+
+def apply_inkling2_message_recompute() -> None:
+    """Under ``HALO_INKLING2_MESSAGE_RECOMPUTE``, a checkpointed looped layer's checkpoint saves its fp32 messages as the
+    message read that made them, run again under ``no_grad`` for the layer's backward from the previous pass's states,
+    instead of holding them from the forward (36 KiB a token at Mini's width, per later-pass call). Wraps whichever read
+    is installed, so it runs after the compiled forwards. Idempotent; a no-op with the knob off."""
+    if not uses_inkling2_message_recompute():
+        return
+    residual = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual
+    if not getattr(residual.forward, _RECOMPUTABLE_MESSAGES_ATTR, False):
+        patch_layer_forward(residual, _recomputable_messages_forward(residual.forward))
+    for name in ("SlidingLoopDecoderLayer", "FullLoopDecoderLayer"):
+        install_recomputed_input_saving(getattr(inkling2_loop_modeling, f"Inkling2Loop{name}"))

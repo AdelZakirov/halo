@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import ClassVar
 
 import torch
 import torch.nn as nn
@@ -12,12 +13,14 @@ from transformers.activations import ACT2FN
 from halo.distributed.expert_parallel.config import EPConfig
 from halo.kernels.expert_gemm import expert_gemm
 from halo.kernels.fused_glu import GluCombine, fused_glu_enabled, resolve_fused_glu_mul
-from halo.kernels.grouped_mm import GROUPED_MM_SMALL_TILE_DIM
+from halo.kernels.grouped_mm import GROUPED_MM_SMALL_TILE_DIM, grouped_mm
 from halo.kernels.lowp.deepgemm import warm_fp8_wgrad
 from halo.kernels.lowp.frozen_bank import FrozenExpertBank
+from halo.kernels.lowp.frozen_expert_fp8 import FrozenFP8Experts, frozen_fp8_expert_ffn
 from halo.kernels.lowp.spec import LowpSpec
 from halo.kernels.moe_permute import MoEGatherPermute, MoEWeightedUnpermute, warm_permute_kernels
 from halo.kernels.moe_route_sort import RECEIVE_COUNTS_DISAGREE, sort_routing_by_expert, warm_route_sort_kernels
+from halo.models.gradient_checkpointing import active_recompute_scope
 from halo.models.moe.expert_layout import ExpertLayoutKind
 from halo.runtime.ranks import is_global_main_process
 
@@ -51,12 +54,28 @@ class EPExpertComputeMixin:
 
     # Fused GLU-combine kernel, derived from the resolved activation by ``_resolve_activation``; None = eager.
     _fused_glu_mul: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None
+    # A packed GLU combine ``(gate_up, *, routing_weights) -> h`` whose backward also returns the routing weights'
+    # gradient, latched by a family; None leaves that gradient to the weighted unpermute, which then holds the expert
+    # output for it.
+    _routing_gradient_combine: Callable[..., torch.Tensor] | None = None
+    # Set by a family's decoder layer around a call whose output reaches only ops that read no value of it in their
+    # backward and whose own outputs the recompute leaves unread: the recompute of that call under a routing-gradient
+    # combine then runs no down-projection GEMM, as nothing reads its result.
+    expert_output_unread: bool = False
+    # Whether the family casts its frozen experts to DeepGEMM's FP8 FFN (``apply_frozen_fp8_experts``); the layer's
+    # e4m3 experts once it has, their bf16 storage freed, else None.
+    SUPPORTS_FROZEN_FP8_EXPERTS: ClassVar[bool] = False
+    _frozen_fp8_experts: FrozenFP8Experts | None = None
 
     def set_lowp_compute(self, lowp: LowpSpec, *, weight_cacheable: bool) -> bool:
         """Set this layer's expert-compute precision from ``lowp``; return whether it applies, False on the
         per-expert loop, where the grouped kernels and their fake-quant never run."""
         self._lowp, self._lowp_weight_cacheable = lowp, weight_cacheable
         return self._use_grouped_mm
+
+    @property
+    def has_frozen_fp8_experts(self) -> bool:
+        return self._frozen_fp8_experts is not None
 
     def frozen_expert_banks(self) -> tuple[FrozenExpertBank, ...]:
         """The frozen quantized banks this layer computes its experts from: none where its experts are parameters."""
@@ -168,7 +187,9 @@ class EPExpertComputeMixin:
             # Identity saved-tensor hooks: under a non-reentrant checkpoint the backward below would unpack a
             # packed tensor, run the recompute mid-forward and replay a dispatch the original pass has not made.
             with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
-                if grouped:
+                if grouped and self._frozen_fp8_experts is not None:
+                    self._warm_frozen_fp8_experts(device, dtype, hidden, top_k)
+                elif grouped:
                     self._warm_expert_gemm(device, dtype, hidden)
                     warm_route_sort_kernels(top_k, self.experts_per_rank, device)
                     warm_permute_kernels(_WARMUP_TOKENS, hidden, top_k, device, dtype)
@@ -210,6 +231,17 @@ class EPExpertComputeMixin:
         finally:
             self._expert_adapters_enabled = adapters_enabled
 
+    def _warm_frozen_fp8_experts(self, device: torch.device, dtype: torch.dtype, hidden: int, top_k: int) -> None:
+        """:meth:`_frozen_fp8_expert_ffn` forward and backward over zero tokens routed to every expert: its kernels
+        specialize on the width and ``top_k`` alone, and DeepGEMM compiles a GEMM's first row count at its first call."""
+        tokens = torch.zeros((_WARMUP_TOKENS, hidden), device=device, dtype=dtype, requires_grad=True)
+        weights = torch.zeros((_WARMUP_TOKENS, top_k), device=device, dtype=torch.float32, requires_grad=True)
+        slots = torch.arange(_WARMUP_TOKENS * top_k, device=device)
+        experts = (slots % self.experts_per_rank).view(_WARMUP_TOKENS, top_k)
+        warm_route_sort_kernels(top_k, self.experts_per_rank, device)
+        out = self._frozen_fp8_expert_ffn(tokens, experts, weights, dtype)
+        torch.autograd.grad(out.sum(), (tokens, weights))
+
     def _warm_expert_activation(self, gate_up: torch.Tensor) -> torch.Tensor:
         """The expert activation over a synthetic ``[T, 2M]``, in the operand layout the compute path hands
         it: Triton specializes a launch on its row strides."""
@@ -243,17 +275,41 @@ class EPExpertComputeMixin:
         recv_counts: tuple[int, ...] | None,
     ) -> torch.Tensor:
         """Sort -> :meth:`_grouped_expert_ffn` under autocast -> weighted unpermute. ``F.grouped_mm`` does not autocast,
-        so the FFN casts its weights to ``output_dtype``."""
+        so the FFN casts its weights to ``output_dtype``. Under a routing-gradient combine the FFN returns the weights'
+        gradient, so the unpermute holds no expert output."""
+        if self._frozen_fp8_experts is not None:
+            return self._frozen_fp8_expert_ffn(tokens, experts, weights, output_dtype)
         sorted_tokens, offs, sorted_token_idx, sorted_weights, sorted_expert_ids, inv_map = (
             self._sort_tokens_for_grouped_mm(tokens, experts, weights, recv_counts=recv_counts)
         )
+        sorted_weights = sorted_weights.to(output_dtype)
 
         with torch.amp.autocast("cuda", dtype=output_dtype):
-            expert_out = self._grouped_expert_ffn(sorted_tokens, offs, sorted_expert_ids, output_dtype)
+            if self._routing_gradient_combine is not None and sorted_weights.requires_grad:
+                expert_out = self._routed_glu_ffn(sorted_tokens, offs, sorted_weights, output_dtype)
+                sorted_weights = sorted_weights.detach()
+            else:
+                expert_out = self._grouped_expert_ffn(sorted_tokens, offs, sorted_expert_ids, output_dtype)
 
         return MoEWeightedUnpermute.apply(
-            expert_out.to(output_dtype).contiguous(), sorted_weights.to(output_dtype), sorted_token_idx, inv_map
+            expert_out.to(output_dtype).contiguous(), sorted_weights, sorted_token_idx, inv_map
         )
+
+    def _frozen_fp8_expert_ffn(
+        self, tokens: torch.Tensor, experts: torch.Tensor, weights: torch.Tensor, output_dtype: torch.dtype
+    ) -> torch.Tensor:
+        """The grouped path on :attr:`_frozen_fp8_experts` at ``ep_size`` 1, FFN and weighted combine in one, whose
+        backward gives the routing weights their gradient without the expert output. Under
+        :attr:`expert_output_unread` its recompute skips the down projection, as the routing-gradient combine's does."""
+        sorted_token_idx, sorted_weights, sorted_expert_ids, offs, inv_map = sort_routing_by_expert(
+            experts, weights, self.experts_per_rank, None
+        )
+        scope = active_recompute_scope()
+        unread = self.expert_output_unread and scope is not None and scope.is_recompute
+        return frozen_fp8_expert_ffn(
+            tokens.to(output_dtype), sorted_token_idx, sorted_expert_ids, sorted_weights.to(output_dtype), offs,
+            inv_map, self._frozen_fp8_experts, compute_output=not unread,
+        )  # fmt: skip
 
     def _grouped_expert_ffn(
         self,
@@ -264,6 +320,49 @@ class EPExpertComputeMixin:
     ) -> torch.Tensor:
         """The expert FFN over tokens sorted by expert; ``offs`` are their int32 group ends."""
         return self._glu_ffn(sorted_tokens, lambda x, attr: self._expert_proj(x, attr, offs, output_dtype))
+
+    def _routed_glu_ffn(
+        self, sorted_tokens: torch.Tensor, offs: torch.Tensor, weights: torch.Tensor, output_dtype: torch.dtype
+    ) -> torch.Tensor:
+        """:meth:`_grouped_expert_ffn` with :attr:`_routing_gradient_combine` as the combine, which returns the gradient
+        of ``weights``, the sorted rows' routing weights. That gradient, ``<grad_h, h> / w`` a row, holds for the base
+        FFN ``down(combine(gate_up(x)))`` with a linear down projection: raises on a class whose FFN overrides it, under
+        low-precision expert compute, which quantizes ``h`` first, and under expert TP, where each rank holds a slice
+        of ``h`` and so of the dot. With :attr:`expert_output_unread` set, a checkpoint recompute builds the down
+        projection's backward without its GEMM: the weighted unpermute takes the weights detached, so it reads no
+        expert output in its backward either."""
+        base_ffn = (
+            type(self)._grouped_expert_ffn is EPExpertComputeMixin._grouped_expert_ffn
+            and type(self)._glu_ffn is EPExpertComputeMixin._glu_ffn
+        )
+        if not base_ffn or self._lowp is not None or self.expert_tp_size > 1 or not self._stores_fused_glu:
+            raise ValueError(
+                f"{type(self).__name__}: the latched routing-gradient combine takes the routing weights' gradient from "
+                f"a whole, unquantized expert activation of the base FFN over fused gate_up storage, but this layer "
+                f"runs base_ffn={base_ffn}, lowp={self._lowp is not None}, expert_tp_size={self.expert_tp_size}, "
+                f"fused={self._stores_fused_glu}. Unset the switch that latched it for this run "
+                f"(HALO_INKLING2_SWIGLU_ROUTING_GRADIENT on Inkling 2)."
+            )
+        gate_up = self._expert_proj(sorted_tokens, "gate_up_proj", offs, output_dtype)
+        h = self._routing_gradient_combine(gate_up, routing_weights=weights)
+        scope = active_recompute_scope()
+        if self.expert_output_unread and scope is not None and scope.is_recompute:
+            return self._unread_down_proj(h, offs, output_dtype)
+        return self._expert_proj(h, "down_proj", offs, output_dtype)
+
+    def _unread_down_proj(self, h: torch.Tensor, offs: torch.Tensor, output_dtype: torch.dtype) -> torch.Tensor:
+        """The down projection of ``h`` with no GEMM and an uninitialized result, and the backward of the bf16 product,
+        whose input gradient reads the weight alone. Raises where the projection is no single bf16 GEMM over a weight
+        parameter: an adapted down projection or a frozen bank."""
+        adapted = self._expert_adapters_enabled and "down_proj" in self._expert_lora_attrs
+        if adapted or not isinstance(getattr(self, "down_proj", None), nn.Parameter):
+            raise ValueError(
+                f"{type(self).__name__}: a recompute that leaves the expert output unread runs the down projection's "
+                f"backward with no GEMM, which needs it to be one bf16 GEMM over the down_proj parameter, but this "
+                f"layer's down projection is {'adapted by expert LoRA' if adapted else 'a frozen quantized bank'}. "
+                f"Unset the switch that leaves it unread (HALO_INKLING2_SKIP_UNREAD_EXPERT_OUTPUT on Inkling 2)."
+            )
+        return grouped_mm(h, self.down_proj.to(output_dtype), offs=offs, compute_output=False)
 
     def _require_recv_counts(self, recv_counts: tuple[int, ...] | None) -> tuple[int, ...]:
         """``recv_counts`` when it holds one count per local expert; at ``ep_size > 1`` it sizes the index reads."""

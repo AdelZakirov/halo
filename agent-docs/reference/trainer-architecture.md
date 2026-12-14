@@ -533,6 +533,8 @@ declares `LOSS_IS_OWN_MEAN`, which `_configure_distributed_modes`
 applies once for every trainer that declares it. It also sets `loss_is_scaled_for_ga = False`, since a
 `compute_loss_func` drops the same division.
 
+HuggingFace's `training_step` calls `model.train()` every step, a walk that sets the flag on every module of the tree. On Inkling-2-Mini with LoRA (about 2,700 modules) it holds the host for about 6.4 ms between the previous step's last kernel and the next step's first on an H100 (light profiler, 1024x1 kit row). `HALO_TRAIN_MODE_CACHE=1` has the training script wrap the model's `train` in `install_train_mode_cache` (`halo/models/train_mode.py`), which returns at once while the mode, every module's flag and child count, and the global module registrations are as its last walk left them. A submodule written into `_modules` without changing the slot count is not seen, and a tree holding a module whose own `train` is neither `nn.Module`'s nor `PreTrainedModel`'s keeps the stock walk.
+
 ## SFT loss and metrics
 
 `DistributedSFTTrainer` calls base `Trainer.compute_loss`, not `SFTTrainer.compute_loss`, which gathers and reads

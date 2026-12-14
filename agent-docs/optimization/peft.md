@@ -352,6 +352,22 @@ the grouped expert adapters fold into the grouped-GEMM compute; attn + experts i
 On `qwen3-30b-a3b` (128 experts) at `ep2`, experts-only r=64 is 9.39% trainable at 9,894 tok/s/GPU and
 46.7 GiB. At batch 1 tok/s/GPU varies ±10% run-to-run.
 
+### Folded scaling
+
+PEFT's LoRA `Linear` multiplies the B projection's output by the scaling (`lora_alpha / r`) in a kernel of its own, and autograd multiplies the gradient again on the way back. With `HALO_LORA_FOLDED_SCALING=1` the training script patches the forward (`patch_lora_linear_scaling`, `halo/models/lora_folded_scaling.py`) so that a qualifying call runs the scaling as the `alpha` of its B GEMMs instead. A power-of-two scaling commutes with every rounding of a finite, normal result, so the output and the gradients of the input, `lora_A` and `lora_B` equal PEFT's bit for bit. The input enters the autograd function twice, adapter first, so its two gradients reach the input in the order PEFT's graph delivers them, and their sum with the input's other consumers rounds as before.
+
+A call qualifies with one active adapter, plain LoRA (no DoRA or other variant), no dropout, no `lora_B` bias, a frozen `nn.Linear` base, every weight at the input's dtype, no extra arguments, and a scaling that is a power of two (`lora_alpha: 32` over `r: 16` gives 2). Any other call, and any subclass of the layer, runs PEFT's forward.
+
+On one H200 at Inkling-2-Mini's projection shapes over 20,480 tokens, a forward and backward take 41–56 µs less per projection (7 µs for the 384-wide relative-position projection).
+
+With `HALO_LORA_FOLDED_SUMS=1` as well, the folded call takes the input once and runs PEFT's two sums inside its GEMMs: the B GEMM adds its product to the base output (`addmm_`), and the A input-gradient GEMM adds its product to the base input gradient, so the input takes one gradient and the call runs no elementwise add. On one H100 cuBLAS returns the same bf16 output as the separate add; the input's gradient now joins its other consumers' as one sum, so its rounding order changes. On one H100 at Inkling-2-Mini's kit settings the switch raises the step rate by 0.4% at 16k×1 and 0.3% at 1k×1. `tests/gpu/kernels/test_lora_folded_scaling.py` checks that the adapter gradients keep their bits and that a call runs no add kernel.
+
+### FP8 base
+
+With `HALO_FROZEN_LORA_BASE_FP8=1` as well, `apply_frozen_lora_base_fp8` casts the frozen base weight of each LoRA `Linear` whose two widths reach `FP8_MIN_FEATURES` (2,048) into two e4m3 copies with one fp32 scale per row, one per GEMM operand order, so the output and the input gradient both read a K-major operand (`halo/kernels/lowp/frozen_linear_fp8_rowwise.py`). The copies are buffers of the base layer itself, so a compiled caller that serves several layers reads each one's own. The folded call then casts its rows, or its output gradient, to e4m3 per row and runs `torch._scaled_mm` with fp32 accumulation; the bf16 weight stays for the state dict. Hopper's fast FP8 accumulation (`use_fast_accum=True`) adds about 8x the summation error and shrinks the outputs toward zero on average; on the kit's 2k×1 point that bias raised the mean training loss to +0.42% of the base against +0.11% with fp32 accumulation, which costs under 1% of a step. A narrower projection gains less than its cast costs and keeps bf16. The base output and the input gradient move by about 3.5% of their scale; the LoRA path is untouched. On SM100 a call of fewer than `FP8_MIN_ROWS_SM100` (8,192) rows keeps the bf16 GEMM, which one B300 runs faster there; SM90 takes the copies at every row count. Other GPUs are refused.
+
+On one H200 the switch moves Inkling-2-Mini's kit points 1k×1, 1k×16, 4k×1 and 16k×1 by +0.9%, +2.6%, +1.2% and +1.9%, every loss check passing. On one B300 it moved 8k×1, 16k×1, 32k×1 and 4k×12 by +0.6%, −0.8%, +0.8% and +1.0%, and step one's loss at 32k×1 by +0.38%. `tests/gpu/kernels/test_frozen_linear_fp8_rowwise.py` checks the GEMM and its gradient against bf16 at the query and output shapes and their accumulation against an fp64 product of the same e4m3 operands, that only layers wide enough both ways take copies and that the adapter gradients keep their bits, and that one compiled call over two layers reads each layer's own copies.
+
 ## Reference model handling
 
 Non-CP offline GRPO and Async GRPO with Environments disable the adapter (`disable_adapter()`) to compute reference log-probs

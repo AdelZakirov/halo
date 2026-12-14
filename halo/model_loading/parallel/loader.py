@@ -35,7 +35,11 @@ from halo.model_loading.parallel.load_rules import (
     reject_unsupported_run,
     reject_unsupported_structure,
 )
-from halo.model_loading.parallel.lowp_compute import apply_lowp_compute
+from halo.model_loading.parallel.lowp_compute import (
+    apply_frozen_experts_fp8,
+    apply_lowp_compute,
+    uses_frozen_experts_fp8,
+)
 from halo.model_loading.parallel.model_source import ModelSource, resolve_model_source
 from halo.model_loading.parallel.mtp_head import attach_mtp_head
 from halo.model_loading.parallel.pp import load_pp_stage_model
@@ -459,5 +463,7 @@ def load_distributed_model(
         apply_lowp_compute(
             model, parallelism_config.lowp, expert_weight_cacheable=not parallelism_config.experts_fsdp_managed
         )
+    if uses_frozen_experts_fp8():
+        apply_frozen_experts_fp8(model, parallelism_config.lowp)
     warm_attention_kernels(model, dtype=dtype)
     return model, tokenizer

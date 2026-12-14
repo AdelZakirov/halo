@@ -1,0 +1,38 @@
+Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.
+[budget] spent $199.02 this month, held $34.85, about $121.13 of $355 left; v3-16384 costs up to $17.05
+NVIDIA B300 SXM6 AC, 275040 MiB, GPU-fcee420d-1aea-3083-1268-c88d368c10b6
+warning: remote HEAD refers to nonexistent ref, unable to checkout
+04d24738 relative-logit attention: far keys inside a CUDA graph capture (HALO_RELATIVE_LOGIT_FAR_KEYS_IN_GRAPHS)
+HALO_CUDA_GRAPH_BODY=1 HALO_DATA_ROOT=/vol/data HALO_FROZEN_EXPERTS_FP8=1 HALO_FROZEN_EXPERTS_FP8_PACKED_OPERANDS=1 HALO_GRADIENT_CHECKPOINTING_PLAN=auto HALO_GRADIENT_CHECKPOINTING_PLAN_BUDGET_FRACTION=0.97 HALO_INKLING2_COMPILE=1 HALO_INKLING2_FUSED_LAYERS=1 HALO_INKLING2_FUSED_NORMS=1 HALO_INKLING2_MESSAGE_RECOMPUTE=1 HALO_INKLING2_RELATIVE_LOGIT_RECOMPUTE=1 HALO_INKLING2_RESIDUAL_SPLIT_GRADIENTS=1 HALO_INKLING2_ROUTER_KERNEL=1 HALO_INKLING2_SKIP_UNREAD_EXPERT_OUTPUT=1 HALO_INKLING2_SWIGLU_KERNEL=1 HALO_INKLING2_SWIGLU_ROUTING_GRADIENT=1 HALO_LORA_FOLDED_SCALING=1 HALO_LORA_FOLDED_SUMS=1 HALO_MOE_ROUTE_SORT_SMALL_BLOCKS=1 HALO_RELATIVE_LOGIT_FAR_KEYS_IN_GRAPHS=1 HALO_RELATIVE_LOGIT_FLASH_BACKWARD=1 HALO_RELATIVE_LOGIT_UNFILLED_GRADIENT=1 HALO_TRAIN_MODE_CACHE=1 
+INTERP 86875 28264b0f8952f495
+IDENV 53 67974345c1031785
+[compare] scratch root /vol/reference (from --root)
+[compare] inkling2-mini-sft-lora-1gpu: 12 measured launches, up to 6 largest-batch probes and 2 discarded warm-up launches, each a model load and 25 steps. A launch an earlier run of the same base, head and kit finished is read back.
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 base in /vol/results/verdict-v3/max-batch/16384x1
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 2 base in /vol/results/verdict-v3/max-batch/16384x2
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 4 base in /vol/results/verdict-v3/max-batch/16384x4
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 base in /vol/results/verdict-v3/max-batch/16384x3
+[compare] seq 16k, batch max: the base fits batch 3
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 head in /vol/results/verdict-v3/16384x1/warm-up-head
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 base in /vol/results/verdict-v3/16384x1/warm-up-base
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 base in /vol/results/verdict-v3/16384x1/base-1
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 head in /vol/results/verdict-v3/16384x1/head-1
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 head in /vol/results/verdict-v3/16384x1/head-2
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 base in /vol/results/verdict-v3/16384x1/base-2
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 base in /vol/results/verdict-v3/16384x1/base-3
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 1 head in /vol/results/verdict-v3/16384x1/head-3
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 head in /vol/results/verdict-v3/16384x3/head-1
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 base in /vol/results/verdict-v3/16384x3/base-1
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 base in /vol/results/verdict-v3/16384x3/base-2
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 head in /vol/results/verdict-v3/16384x3/head-2
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 head in /vol/results/verdict-v3/16384x3/head-3
+[compare] inkling2-mini-sft-lora-1gpu seq 16k, batch 3 base in /vol/results/verdict-v3/16384x3/base-3
+inkling2-mini-sft-lora-1gpu: base bbf5821241d1, head 04d24738a38c
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 16k, batch 1                   3,715.9            24,081.6    6.481     119.1     206.6  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 16k, batch 3                   3,705.2            21,927.8    5.918     258.9     246.9  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+gain (geometric mean over 2 of 2 points): 6.193 (+519.3%, 2 points outside noise)
+[compare] wrote /vol/results/verdict-v3/result.json
+run exit 0
+exit 0
+[modal-client] 2026-12-14T03:10:24+0100 Timed out waiting for final app logs.

@@ -1,6 +1,7 @@
 """Frozen quantized expert banks on an EP layer: a container the frozen loader filled per the family's
 ``frozen_expert_slots`` becomes one :class:`FrozenExpertBank` per projection, which the expert GEMMs dequantize per call
-and no gather exports; a container of float experts keeps the parameter path."""
+and no gather exports; a container of float experts keeps the parameter path. A layer of frozen bf16 experts can also
+trade them for banks that decode to them bit for bit, and back."""
 
 from __future__ import annotations
 
@@ -11,7 +12,12 @@ import torch
 import torch.nn as nn
 
 from halo.distributed.expert_parallel.moe_layer.expert_lora import ExpertLoraTarget
-from halo.kernels.lowp.frozen_bank import FrozenExpertBank, build_frozen_banks, frozen_bank_grouped_mm
+from halo.kernels.lowp.frozen_bank import (
+    FrozenExpertBank,
+    build_frozen_banks,
+    frozen_bank_grouped_mm,
+    warm_fused_dequant_kernels,
+)
 from halo.models.moe.family_specs import MoEFamilySpec
 
 # This layer's buffers per frozen projection: packed data, block scales, NVFP4's global scale.
@@ -25,6 +31,7 @@ class EPFrozenBankMixin:
     SUPPORTS_FROZEN_BANKS: ClassVar[bool] = True
     expert_start: int
     expert_end: int
+    _use_grouped_mm: bool
 
     def _adopt_expert_params(self, experts: nn.Module, weights_already_sharded: bool = False) -> None:
         slots = self.FAMILY.frozen_expert_slots
@@ -35,7 +42,11 @@ class EPFrozenBankMixin:
         banks = build_frozen_banks(
             experts, slots, self.expert_start, self.expert_end, already_sharded=weights_already_sharded
         )
+        self._register_frozen_banks(banks)
+
+    def _register_frozen_banks(self, banks: dict[str, FrozenExpertBank]) -> None:
         self._frozen_formats = {name: bank.quant_format for name, bank in banks.items()}
+        self._frozen_global_last = {name: bank.global_scale_last for name, bank in banks.items()}
         for name, bank in banks.items():
             # Not persistent: a bank reloads from the release, and no checkpoint of this layer may carry it.
             for part, tensor in zip(_FROZEN_PARTS, (bank.data, bank.scales, bank.global_scale), strict=True):
@@ -49,7 +60,67 @@ class EPFrozenBankMixin:
     def build_frozen_bank(self, name: str) -> FrozenExpertBank:
         """The bank over this layer's current buffers, so a device move is seen."""
         data, scales, global_scale = (getattr(self, f"{name}{part}", None) for part in _FROZEN_PARTS)
-        return FrozenExpertBank(self._frozen_formats[name], data, scales, global_scale)
+        return FrozenExpertBank(
+            self._frozen_formats[name], data, scales, global_scale, global_scale_last=self._frozen_global_last[name]
+        )
+
+    def pack_expert_params(self, experts: nn.Module) -> None:
+        """Trade this layer's frozen bf16 expert parameters for banks over ``experts``, a container the frozen loader
+        filled with the release's packed experts of this layer, decoded as transformers' dequantizing bf16 load decodes
+        them. Raises, the parameters kept, unless every bank dequantizes to its parameter bit for bit."""
+        if self.has_frozen_banks:
+            raise ValueError(f"{type(self).__name__} already holds frozen expert banks")
+        params = {slot.weight: self._parameters.get(slot.weight) for slot in self.FAMILY.frozen_expert_slots}
+        refused = sorted(
+            name
+            for name, param in params.items()
+            if param is None or param.requires_grad or param.dtype != torch.bfloat16
+        )
+        if refused:
+            raise ValueError(
+                f"{type(self).__name__} trades only frozen bf16 expert parameters for banks, and {refused} are not."
+            )
+        banks = build_frozen_banks(
+            experts,
+            self.FAMILY.frozen_expert_slots,
+            self.expert_start,
+            self.expert_end,
+            already_sharded=False,
+            transformers_load_dtype=torch.bfloat16,
+        )
+        for name, bank in banks.items():
+            # Bits, not values: an equality of values passes a -0 for a 0 and fails every NaN.
+            decoded, weight = bank.dequantize_linear().transpose(1, 2), params[name]
+            if decoded.shape != weight.shape or not torch.equal(decoded.view(torch.int16), weight.view(torch.int16)):
+                raise ValueError(
+                    f"{type(self).__name__}.{name}: the release's packed experts do not dequantize to the loaded bf16 "
+                    f"weights bit for bit, so trading them would train other weights. The release differs from the "
+                    f"loaded checkpoint, or transformers' dequantizing load changed its arithmetic."
+                )
+        for name in banks:
+            del self._parameters[name]
+        self._register_frozen_banks(banks)
+        self._warm_packed_expert_kernels()
+
+    def _warm_packed_expert_kernels(self) -> None:
+        """The bank path's dequant and, on the grouped path, its GEMM kernels, forward and backward, as the first
+        forward warmed the parameter path's: a bank hands the GEMMs its weight in the other layout, which Triton
+        compiles anew. Runs between steps, with grad on and no checkpoint open."""
+        warm_fused_dequant_kernels(self.frozen_expert_banks())
+        if not self._use_grouped_mm:
+            return
+        down = self.build_frozen_bank("down_proj")  # [E, H, M]
+        self._warm_expert_gemm(down.data.device, torch.bfloat16, down.out_features)
+
+    def unpack_expert_params(self) -> None:
+        """Put back the frozen bf16 expert parameters :meth:`pack_expert_params` traded, decoded from the banks, which
+        hold them bit for bit, in the layout the parameters had."""
+        for name in self._frozen_formats:
+            weight = self.build_frozen_bank(name).dequantize_linear().transpose(1, 2).contiguous()
+            for part in _FROZEN_PARTS:
+                self._buffers.pop(f"{name}{part}", None)
+            self.register_parameter(name, nn.Parameter(weight, requires_grad=False))
+        self._frozen_formats = {}
 
     def frozen_expert_banks(self) -> tuple[FrozenExpertBank, ...]:
         return tuple(self.build_frozen_bank(name) for name in getattr(self, "_frozen_formats", ()))

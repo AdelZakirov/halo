@@ -85,6 +85,12 @@ def verify_deepgemm() -> None:
         )
 
 
+def require_deepgemm():
+    """The ``deep_gemm`` module, once :func:`verify_deepgemm` passes."""
+    verify_deepgemm()
+    return _deep_gemm()[0]
+
+
 def ensure_contiguous_alignment() -> None:
     """Set DeepGEMM's process-wide M/K alignment of the contiguous layout, which its grouped kernels assert."""
     _deep_gemm()[1].set_mk_alignment_for_contiguous_layout(_ALIGN)
