@@ -1,0 +1,35 @@
+# Full fine-tune of Qwen3.5-0.8B into a zero-shot product attribute extractor (extract/pave.py prompt and answer).
+# Rows are short (about 300-1,500 tokens), so they pack into 16k-token rows on one GPU:
+#   python scripts/training/sft.py extract/recipes/sft-qwen35-08b.yaml --dataset=<sft jsonl> --output_dir=<dir>
+model_name_or_path: Qwen/Qwen3.5-0.8B
+attn_implementation: flash_attention_3
+text_only_model: true  # the text class, so the head and the loss can fuse (the multimodal wrapper forces them apart)
+liger_kernel_config:
+  fused_linear_cross_entropy: true  # a 248k-token vocabulary: never build the logits of a 16k-token row
+
+dataset: ./data/pave/sft.jsonl
+conversation_field: messages
+assistant_message_template: "<|im_start|>assistant\n"
+train_on_completions_only: true
+max_length: 16384
+packing: true
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing: false
+num_train_epochs: 3.0
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 5
+weight_decay: 0.0
+seed: 0
+
+output_dir: checkpoints/sft-qwen35-08b-pave
+save_strategy: epoch  # the run writes no final export of its own; the last epoch's checkpoint is the model
+save_only_model: true
+save_total_limit: 1
+eval_strategy: "no"
+logging_steps: 5
+report_to: none
+dataloader_num_workers: 2
+use_peft: false

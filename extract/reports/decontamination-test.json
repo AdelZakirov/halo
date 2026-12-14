@@ -1,0 +1,1136 @@
+{
+ "eval": [
+  "wdc_with_all_attributes_test.jsonl"
+ ],
+ "thresholds": {
+  "text": 0.7,
+  "title": 0.85
+ },
+ "files": {
+  "sft-h866-11k-anyrest.jsonl": {
+   "rows": 57094,
+   "removed": [
+    {
+     "train_id": 10323303,
+     "eval_id": 2276528,
+     "reason": "text",
+     "similarity": 0.722
+    },
+    {
+     "train_id": 10323303,
+     "eval_id": 2276528,
+     "reason": "text",
+     "similarity": 0.722
+    },
+    {
+     "train_id": 7666874,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.753
+    },
+    {
+     "train_id": 7666874,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.753
+    },
+    {
+     "train_id": 3727414,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 3727414,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 15700333,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.885
+    },
+    {
+     "train_id": 15700333,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.885
+    },
+    {
+     "train_id": 1191318,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.758
+    },
+    {
+     "train_id": 1191318,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.758
+    },
+    {
+     "train_id": 12714679,
+     "eval_id": 4600054,
+     "reason": "text",
+     "similarity": 0.774
+    },
+    {
+     "train_id": 12714679,
+     "eval_id": 4600054,
+     "reason": "text",
+     "similarity": 0.774
+    },
+    {
+     "train_id": 9732982,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.818
+    },
+    {
+     "train_id": 9732982,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.818
+    },
+    {
+     "train_id": 5564367,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.771
+    },
+    {
+     "train_id": 5564367,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.771
+    },
+    {
+     "train_id": 15244232,
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.783
+    },
+    {
+     "train_id": 15244232,
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.783
+    },
+    {
+     "train_id": 13733142,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.734
+    },
+    {
+     "train_id": 13733142,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.734
+    },
+    {
+     "train_id": 2421507,
+     "eval_id": 10058143,
+     "reason": "text",
+     "similarity": 0.733
+    },
+    {
+     "train_id": 2421507,
+     "eval_id": 10058143,
+     "reason": "text",
+     "similarity": 0.733
+    },
+    {
+     "train_id": 9657124,
+     "eval_id": 1352812,
+     "reason": "text",
+     "similarity": 0.773
+    },
+    {
+     "train_id": 9657124,
+     "eval_id": 1352812,
+     "reason": "text",
+     "similarity": 0.773
+    },
+    {
+     "train_id": 6424922,
+     "eval_id": 6603722,
+     "reason": "text",
+     "similarity": 0.78
+    },
+    {
+     "train_id": 6424922,
+     "eval_id": 6603722,
+     "reason": "text",
+     "similarity": 0.78
+    },
+    {
+     "train_id": 15923498,
+     "eval_id": 16333543,
+     "reason": "text",
+     "similarity": 0.764
+    },
+    {
+     "train_id": 15923498,
+     "eval_id": 16333543,
+     "reason": "text",
+     "similarity": 0.764
+    },
+    {
+     "train_id": 8809274,
+     "eval_id": 12639755,
+     "reason": "text",
+     "similarity": 0.726
+    },
+    {
+     "train_id": 8809274,
+     "eval_id": 12639755,
+     "reason": "text",
+     "similarity": 0.726
+    },
+    {
+     "train_id": 3700403,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.939
+    },
+    {
+     "train_id": 3700403,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.939
+    },
+    {
+     "train_id": 14894347,
+     "eval_id": 3254941,
+     "reason": "text",
+     "similarity": 0.837
+    },
+    {
+     "train_id": 14894347,
+     "eval_id": 3254941,
+     "reason": "text",
+     "similarity": 0.837
+    },
+    {
+     "train_id": 13652586,
+     "eval_id": 16413004,
+     "reason": "text",
+     "similarity": 0.735
+    },
+    {
+     "train_id": 13652586,
+     "eval_id": 16413004,
+     "reason": "text",
+     "similarity": 0.735
+    },
+    {
+     "train_id": 9039991,
+     "eval_id": 11541442,
+     "reason": "text",
+     "similarity": 0.734
+    },
+    {
+     "train_id": 9039991,
+     "eval_id": 11541442,
+     "reason": "text",
+     "similarity": 0.734
+    },
+    {
+     "train_id": 2994744,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.808
+    },
+    {
+     "train_id": 2994744,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.808
+    },
+    {
+     "train_id": 8784741,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.748
+    },
+    {
+     "train_id": 8784741,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.748
+    },
+    {
+     "train_id": 15954350,
+     "eval_id": 10979923,
+     "reason": "text",
+     "similarity": 0.88
+    },
+    {
+     "train_id": 15954350,
+     "eval_id": 10979923,
+     "reason": "text",
+     "similarity": 0.88
+    },
+    {
+     "train_id": 1734399,
+     "eval_id": 10058143,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": 1734399,
+     "eval_id": 10058143,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": 16847383,
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.778
+    },
+    {
+     "train_id": 16847383,
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.778
+    },
+    {
+     "train_id": 9695203,
+     "eval_id": 2060204,
+     "reason": "text",
+     "similarity": 0.739
+    },
+    {
+     "train_id": 9695203,
+     "eval_id": 2060204,
+     "reason": "text",
+     "similarity": 0.739
+    },
+    {
+     "train_id": 11428742,
+     "eval_id": 2198083,
+     "reason": "text",
+     "similarity": 0.754
+    },
+    {
+     "train_id": 11428742,
+     "eval_id": 2198083,
+     "reason": "text",
+     "similarity": 0.754
+    },
+    {
+     "train_id": 2777403,
+     "eval_id": 3254941,
+     "reason": "text",
+     "similarity": 0.835
+    },
+    {
+     "train_id": 2777403,
+     "eval_id": 3254941,
+     "reason": "text",
+     "similarity": 0.835
+    },
+    {
+     "train_id": 599859,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.731
+    },
+    {
+     "train_id": 599859,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.731
+    },
+    {
+     "train_id": 1321491,
+     "eval_id": 15072407,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 1321491,
+     "eval_id": 15072407,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 871367,
+     "eval_id": 1766615,
+     "reason": "text",
+     "similarity": 0.837
+    },
+    {
+     "train_id": 871367,
+     "eval_id": 1766615,
+     "reason": "text",
+     "similarity": 0.837
+    },
+    {
+     "train_id": 12735162,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.782
+    },
+    {
+     "train_id": 12735162,
+     "eval_id": 10083013,
+     "reason": "text",
+     "similarity": 0.782
+    },
+    {
+     "train_id": 11488013,
+     "eval_id": 6603722,
+     "reason": "text",
+     "similarity": 0.759
+    },
+    {
+     "train_id": 11488013,
+     "eval_id": 6603722,
+     "reason": "text",
+     "similarity": 0.759
+    },
+    {
+     "train_id": 11462630,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.775
+    },
+    {
+     "train_id": 11462630,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.775
+    },
+    {
+     "train_id": 3789760,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.848
+    },
+    {
+     "train_id": 3789760,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.848
+    },
+    {
+     "train_id": 12606611,
+     "eval_id": 11541442,
+     "reason": "text",
+     "similarity": 0.747
+    },
+    {
+     "train_id": 12606611,
+     "eval_id": 11541442,
+     "reason": "text",
+     "similarity": 0.747
+    },
+    {
+     "train_id": 11170926,
+     "eval_id": 5492962,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 11170926,
+     "eval_id": 5492962,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 4563661,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.707
+    },
+    {
+     "train_id": 4563661,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.707
+    },
+    {
+     "train_id": 11641734,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 11641734,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 10491197,
+     "eval_id": 7764333,
+     "reason": "text",
+     "similarity": 0.821
+    },
+    {
+     "train_id": 10491197,
+     "eval_id": 7764333,
+     "reason": "text",
+     "similarity": 0.821
+    },
+    {
+     "train_id": 7835958,
+     "eval_id": 16464769,
+     "reason": "text",
+     "similarity": 0.908
+    },
+    {
+     "train_id": 7835958,
+     "eval_id": 16464769,
+     "reason": "text",
+     "similarity": 0.908
+    },
+    {
+     "train_id": 7337197,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 7337197,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 9178332,
+     "eval_id": 12926180,
+     "reason": "title",
+     "similarity": 0.949
+    },
+    {
+     "train_id": 9178332,
+     "eval_id": 12926180,
+     "reason": "title",
+     "similarity": 0.949
+    },
+    {
+     "train_id": 14530235,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.722
+    },
+    {
+     "train_id": 14530235,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.722
+    },
+    {
+     "train_id": 11421177,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.79
+    },
+    {
+     "train_id": 11421177,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.79
+    },
+    {
+     "train_id": 198108,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.833
+    },
+    {
+     "train_id": 198108,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.833
+    },
+    {
+     "train_id": 14491278,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.811
+    },
+    {
+     "train_id": 14491278,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.811
+    },
+    {
+     "train_id": 5659426,
+     "eval_id": 6306914,
+     "reason": "text",
+     "similarity": 0.718
+    },
+    {
+     "train_id": 5659426,
+     "eval_id": 6306914,
+     "reason": "text",
+     "similarity": 0.718
+    },
+    {
+     "train_id": 13529496,
+     "eval_id": 5217353,
+     "reason": "text",
+     "similarity": 0.752
+    },
+    {
+     "train_id": 13529496,
+     "eval_id": 5217353,
+     "reason": "text",
+     "similarity": 0.752
+    },
+    {
+     "train_id": 15841598,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.709
+    },
+    {
+     "train_id": 15841598,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.709
+    },
+    {
+     "train_id": 6175575,
+     "eval_id": 16333543,
+     "reason": "text",
+     "similarity": 0.866
+    },
+    {
+     "train_id": 6175575,
+     "eval_id": 16333543,
+     "reason": "text",
+     "similarity": 0.866
+    },
+    {
+     "train_id": 13085329,
+     "eval_id": 7764333,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 13085329,
+     "eval_id": 7764333,
+     "reason": "text",
+     "similarity": 0.819
+    },
+    {
+     "train_id": 12956795,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 12956795,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 6481475,
+     "eval_id": 10336385,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 6481475,
+     "eval_id": 10336385,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 17288013,
+     "eval_id": 8884218,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 17288013,
+     "eval_id": 8884218,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 4884803,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 4884803,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.77
+    },
+    {
+     "train_id": 13759657,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.854
+    },
+    {
+     "train_id": 13759657,
+     "eval_id": 4578193,
+     "reason": "text",
+     "similarity": 0.854
+    },
+    {
+     "train_id": 6930926,
+     "eval_id": 17442663,
+     "reason": "text",
+     "similarity": 0.729
+    },
+    {
+     "train_id": 6930926,
+     "eval_id": 17442663,
+     "reason": "text",
+     "similarity": 0.729
+    },
+    {
+     "train_id": 11873019,
+     "eval_id": 5217353,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": 11873019,
+     "eval_id": 5217353,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": 9218892,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.725
+    },
+    {
+     "train_id": 9218892,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.725
+    },
+    {
+     "train_id": 8004463,
+     "eval_id": 1766615,
+     "reason": "text",
+     "similarity": 0.838
+    },
+    {
+     "train_id": 8004463,
+     "eval_id": 1766615,
+     "reason": "text",
+     "similarity": 0.838
+    },
+    {
+     "train_id": 16673641,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.891
+    },
+    {
+     "train_id": 16673641,
+     "eval_id": 13250176,
+     "reason": "text",
+     "similarity": 0.891
+    },
+    {
+     "train_id": 14828290,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.788
+    },
+    {
+     "train_id": 14828290,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.788
+    },
+    {
+     "train_id": 2978294,
+     "eval_id": 13657365,
+     "reason": "text",
+     "similarity": 0.807
+    },
+    {
+     "train_id": 2978294,
+     "eval_id": 13657365,
+     "reason": "text",
+     "similarity": 0.807
+    },
+    {
+     "train_id": 2351753,
+     "eval_id": 4393944,
+     "reason": "text",
+     "similarity": 0.721
+    },
+    {
+     "train_id": 2351753,
+     "eval_id": 4393944,
+     "reason": "text",
+     "similarity": 0.721
+    },
+    {
+     "train_id": 8697082,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.773
+    },
+    {
+     "train_id": 8697082,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.773
+    },
+    {
+     "train_id": 8310968,
+     "eval_id": 12941225,
+     "reason": "text",
+     "similarity": 0.73
+    },
+    {
+     "train_id": 8310968,
+     "eval_id": 12941225,
+     "reason": "text",
+     "similarity": 0.73
+    },
+    {
+     "train_id": 630034,
+     "eval_id": 6509139,
+     "reason": "text",
+     "similarity": 0.813
+    },
+    {
+     "train_id": 630034,
+     "eval_id": 6509139,
+     "reason": "text",
+     "similarity": 0.813
+    },
+    {
+     "train_id": 4075900,
+     "eval_id": 16422221,
+     "reason": "text",
+     "similarity": 0.898
+    },
+    {
+     "train_id": 4075900,
+     "eval_id": 16422221,
+     "reason": "text",
+     "similarity": 0.898
+    },
+    {
+     "train_id": 9061206,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 9061206,
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.732
+    },
+    {
+     "train_id": 15872593,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.903
+    },
+    {
+     "train_id": 15872593,
+     "eval_id": 1127297,
+     "reason": "text",
+     "similarity": 0.903
+    },
+    {
+     "train_id": 2084292,
+     "eval_id": 10979923,
+     "reason": "text",
+     "similarity": 0.817
+    },
+    {
+     "train_id": 2084292,
+     "eval_id": 10979923,
+     "reason": "text",
+     "similarity": 0.817
+    },
+    {
+     "train_id": 17339377,
+     "eval_id": 12639755,
+     "reason": "text",
+     "similarity": 0.705
+    },
+    {
+     "train_id": 17339377,
+     "eval_id": 12639755,
+     "reason": "text",
+     "similarity": 0.705
+    },
+    {
+     "train_id": 12120735,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.881
+    },
+    {
+     "train_id": 12120735,
+     "eval_id": 10889818,
+     "reason": "text",
+     "similarity": 0.881
+    },
+    {
+     "train_id": 10399316,
+     "eval_id": 1241032,
+     "reason": "text",
+     "similarity": 0.74
+    },
+    {
+     "train_id": 10399316,
+     "eval_id": 1241032,
+     "reason": "text",
+     "similarity": 0.74
+    },
+    {
+     "train_id": 10934629,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 10934629,
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.812
+    },
+    {
+     "train_id": 17412690,
+     "eval_id": 10457108,
+     "reason": "text",
+     "similarity": 0.83
+    },
+    {
+     "train_id": 17412690,
+     "eval_id": 10457108,
+     "reason": "text",
+     "similarity": 0.83
+    },
+    {
+     "train_id": 2575820,
+     "eval_id": 3933198,
+     "reason": "text",
+     "similarity": 0.825
+    },
+    {
+     "train_id": 2575820,
+     "eval_id": 3933198,
+     "reason": "text",
+     "similarity": 0.825
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610982@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.749
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610982@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.749
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610974@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.741
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610974@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.741
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610976@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.742
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610976@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.742
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610978@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.74
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610978@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 9424412,
+     "reason": "text",
+     "similarity": 0.74
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610980@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.779
+    },
+    {
+     "train_id": "wdc-_:node1eq7altffx23610980@https://www.albritons.com/Tacori-Engagement-Rings/Inflori/26507923/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.779
+    },
+    {
+     "train_id": "wdc-_:n78514026bf284c78999a28a00e16132axb0@https://www.ontimesupplies.com/bicwoelp21-wite-out-exact-liner-correction-tape-1-5-x-236-blue-orange-2-pack.html",
+     "eval_id": 3192513,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": "wdc-_:n78514026bf284c78999a28a00e16132axb0@https://www.ontimesupplies.com/bicwoelp21-wite-out-exact-liner-correction-tape-1-5-x-236-blue-orange-2-pack.html",
+     "eval_id": 3192513,
+     "reason": "text",
+     "similarity": 0.76
+    },
+    {
+     "train_id": "wdc-_:n655b0ed0911644ee81cc11d6c58aaf04xb0@https://www.ontimesupplies.com/bicwotapp418-wite-out-ez-correct-correction-tape-non-refillable-1-6-x-400-4-pack.html",
+     "eval_id": 16413004,
+     "reason": "text",
+     "similarity": 0.848
+    },
+    {
+     "train_id": "wdc-_:n655b0ed0911644ee81cc11d6c58aaf04xb0@https://www.ontimesupplies.com/bicwotapp418-wite-out-ez-correct-correction-tape-non-refillable-1-6-x-400-4-pack.html",
+     "eval_id": 16413004,
+     "reason": "text",
+     "similarity": 0.848
+    },
+    {
+     "train_id": "wdc-_:node1eq57m082x9138775@https://www.albritons.com/Coast-Diamond-Engagement-Rings/Charisma-/42050003/EN?guid=42050003&lang=EN",
+     "eval_id": 13917298,
+     "reason": "text",
+     "similarity": 0.738
+    },
+    {
+     "train_id": "wdc-_:node1eq57m082x9138775@https://www.albritons.com/Coast-Diamond-Engagement-Rings/Charisma-/42050003/EN?guid=42050003&lang=EN",
+     "eval_id": 13917298,
+     "reason": "text",
+     "similarity": 0.738
+    },
+    {
+     "train_id": "wdc-_:node1eq7auo93x23200387@https://www.albritons.com/Tacori-Engagement-Rings/Full-Bloom/26501898/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.738
+    },
+    {
+     "train_id": "wdc-_:node1eq7auo93x23200387@https://www.albritons.com/Tacori-Engagement-Rings/Full-Bloom/26501898/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.738
+    },
+    {
+     "train_id": "wdc-_:node1eq7auo93x23200383@https://www.albritons.com/Tacori-Engagement-Rings/Full-Bloom/26501898/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.711
+    },
+    {
+     "train_id": "wdc-_:node1eq7auo93x23200383@https://www.albritons.com/Tacori-Engagement-Rings/Full-Bloom/26501898/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.711
+    },
+    {
+     "train_id": "wdc-_:node1eq7bc81qx18297128@https://www.albritons.com/Tacori-Engagement-Rings/Crescent-Chandelier/26507693/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.755
+    },
+    {
+     "train_id": "wdc-_:node1eq7bc81qx18297128@https://www.albritons.com/Tacori-Engagement-Rings/Crescent-Chandelier/26507693/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.755
+    },
+    {
+     "train_id": "wdc-_:node1eq7bc81qx18297124@https://www.albritons.com/Tacori-Engagement-Rings/Crescent-Chandelier/26507693/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.796
+    },
+    {
+     "train_id": "wdc-_:node1eq7bc81qx18297124@https://www.albritons.com/Tacori-Engagement-Rings/Crescent-Chandelier/26507693/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.796
+    },
+    {
+     "train_id": "wdc-_:node1eq5q2k8tx70450747@https://www.albritons.com/Tacori-Engagement-Rings/Clean-Crescent/26501830/EN",
+     "eval_id": 13917298,
+     "reason": "text",
+     "similarity": 0.786
+    },
+    {
+     "train_id": "wdc-_:node1eq5q2k8tx70450747@https://www.albritons.com/Tacori-Engagement-Rings/Clean-Crescent/26501830/EN",
+     "eval_id": 13917298,
+     "reason": "text",
+     "similarity": 0.786
+    },
+    {
+     "train_id": "wdc-_:n29f9268b4fbb4b4ba16be1d84b8e6917xb0@https://www.ontimesupplies.com/sam81270-regal-leather-business-card-binder-120-card-capacity-2-x-3-1-2-cards-black.html",
+     "eval_id": 4605098,
+     "reason": "text",
+     "similarity": 0.792
+    },
+    {
+     "train_id": "wdc-_:n29f9268b4fbb4b4ba16be1d84b8e6917xb0@https://www.ontimesupplies.com/sam81270-regal-leather-business-card-binder-120-card-capacity-2-x-3-1-2-cards-black.html",
+     "eval_id": 4605098,
+     "reason": "text",
+     "similarity": 0.792
+    },
+    {
+     "train_id": "wdc-_:node1eq57lvtix114236081@https://www.albritons.com/Simon-G-Engagement-Rings/Semi-Mounts/27505239/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.755
+    },
+    {
+     "train_id": "wdc-_:node1eq57lvtix114236081@https://www.albritons.com/Simon-G-Engagement-Rings/Semi-Mounts/27505239/EN",
+     "eval_id": 15729689,
+     "reason": "text",
+     "similarity": 0.755
+    },
+    {
+     "train_id": "wdc-_:node1eq5j35m4x96363785@https://www.albritons.com/Simon-G-Engagement-Rings/Passion/27501552/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.771
+    },
+    {
+     "train_id": "wdc-_:node1eq5j35m4x96363785@https://www.albritons.com/Simon-G-Engagement-Rings/Passion/27501552/EN",
+     "eval_id": 15415239,
+     "reason": "text",
+     "similarity": 0.771
+    }
+   ]
+  },
+  "grpo5k.jsonl": {
+   "rows": 5007,
+   "removed": []
+  }
+ }
+}

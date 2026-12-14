@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-gemma"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,15 +31,15 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Gemma 3 270M fine-tuned with Halo extracts product attributes at 0.887 F1 on WDC-PAVE, up from 0.184"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "How far can the smallest Gemma go on a narrow, high-volume business task? Product attribute extraction (offer title and description in, attribute values as JSON out) runs millions of times in catalogs, marketplaces and price comparison, where the cost and speed of each call matter more than breadth. extract/ fully fine-tunes google/gemma-3-270m-it with Halo's SFT trainer (extract/recipes/sft-gemma3-270m.yaml, 3 epochs, packed 16k rows, one H200, 10 minutes) on 28,454 offers: 789 human-labeled WDC-PAVE training offers and 27,665 web offers from the WDC product corpus labeled by DeepSeek-V4-Flash through Hugging Face Inference Providers ($20 of credits), every offer once with the attribute names given and once without a schema. Training offers that equal or nearly equal a test offer are removed (extract/decontaminate.py). On the WDC-PAVE test set (354 offers, micro F1 over exact values) the model scores 0.887 with the attribute names given against 0.184 for the base, and 0.862 without a schema, where the base scores 0. Quantized to 8 bits it runs on a desktop CPU through llama.cpp."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -55,11 +55,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "bash extract/eval.sh pilgrim008/gemma-3-270m-product-attributes out/tuned 0 && bash extract/eval.sh base out/base 0"       # ONE command that reproduces your result
+  config: "extract/eval.sh"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 3     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -69,18 +69,24 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "WDC-PAVE test micro F1, attribute names given (fields mode)"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "F1 from 0 to 1 over the attribute values of 354 test offers, exact match, the benchmark's own counting"
+  baseline: 0.1838    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.8871       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 0
+  conditions: "WDC-PAVE wdc_with_all_attributes test.jsonl (354 offers, sha256 c42d359c...), zero-shot chat prompt of extract/pave.py, greedy decoding with vLLM 0.32.0 (halo:vllm-0.32.0 image) on one H200, at most 1,024 new tokens. fields: the prompt names the category's attributes and the answer is one JSON object with exactly those keys; auto: no attribute names, the answer gives Category and the attributes it finds. Scored with the counting of the benchmark's evaluation.py (NN, NV, VN, VC, VW). Base: google/gemma-3-270m-it. Three runs a side with request seeds 0, 1 and 2; decoding is greedy, so they differ only by vLLM batching; baseline and value are the means."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "fields, seed 0", baseline: 0.1827, value: 0.8876}
+    - {label: "fields, seed 1", baseline: 0.1849, value: 0.8874}
+    - {label: "fields, seed 2", baseline: 0.1839, value: 0.8862}
+    - {label: "auto (no schema), seed 0", baseline: 0.0, value: 0.8605}
+    - {label: "auto (no schema), seed 1", baseline: 0.0, value: 0.8617}
+    - {label: "auto (no schema), seed 2", baseline: 0.0, value: 0.8625}        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -103,16 +109,16 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/pilgrim008/gemma-3-270m-product-attributes"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  recipe: "extract/recipes/sft-gemma3-270m.yaml"            # path of the Halo config you trained with
+  command: "python scripts/training/sft.py extract/recipes/sft-gemma3-270m.yaml --output_dir=<dir>"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/pilgrim008/gemma-3-270m-product-attributes-data"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "extract/pave.py"      # path of the code that generated it
+  generated_with: ["Hugging Face Inference Providers: deepseek-ai/DeepSeek-V4-Flash"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash extract/eval.sh <model> out/<name> <seed>  # <model>: pilgrim008/gemma-3-270m-product-attributes, or base for google/gemma-3-270m-it (needs HF_TOKEN of an account that accepted the Gemma license)"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://raw.githubusercontent.com/wbsg-uni-mannheim/wdc-pave/main/data/processed_datasets/wdc_with_all_attributes/test.jsonl (WDC-PAVE test set; extract/eval.sh downloads it and checks its sha256)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  post: "https://x.com/pilgrim_008/status/2132264002432672213"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -139,7 +145,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -151,16 +157,16 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/pilgrim008/gemma-3-270m-product-attributes-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "Data, all with extract/: offers.py samples offers of the WDC Large-Scale Product Corpus 2020 in the benchmark's five categories (11,500 from the websites the benchmark's offers come from, 21,222 from any website) and keeps out every product cluster the benchmark holds; pave.py run labels them with DeepSeek-V4-Flash through the Hugging Face router, with the 20 most similar human-labeled offers as examples; pave.py chat writes chat rows in both prompt modes; decontaminate.py drops 93 offers (77 of them human-labeled training offers) that equal or nearly equal a test offer, mostly template pages of one shop that differ in a model number. 5,008 labeled web offers were held out for GRPO experiments and are not in the training set. The training run used the same rows from a local file (extract/train.sh) with the recipe's values; dev200, 200 offers of WDC-PAVE's training split held out of training, chose every setting: 0.876 with names given and 0.860 without a schema. Tried and not kept, each within noise on dev: two rounds of offline GRPO on the model's own rollouts rewarded by per-offer F1 (extract/grpo.py), labels settled by DeepSeek-V4-Pro where the teacher and a student disagreed, decoding constrained to spans of the offer (pave.py --constrain), and weight averaging (extract/soup.py). Quantized to 8 bits with llama.cpp (gguf/ in the model repo) the model scores 0.885 with names given and 0.859 without a schema on a desktop Intel Core i7-13700 with no GPU, 8 threads and 8 parallel requests: the 354 test offers take 152 s and 89 s."  # free form: anything else the judges should know
+limitations: "One benchmark, five product categories and English offers only; the model has not been tested on other categories, other schemas or other languages, and without a schema it can only name the attributes of these five categories. The labels come from a teacher that scores 0.917 on dev, and most remaining errors are span boundaries rather than wrong attributes: of 148 wrong values of Qwen3.5-0.8B trained on the human labels, 94 were a shorter or longer span of the right value (Mugs or Mug). Removing near duplicates of the test set cost 0.009 F1 with names given against the model trained before the cleaning, within noise. Larger models trained on the same data score higher: Qwen3.5-0.8B 0.910 and Gemma 3 1B 0.905 with names given (before decontamination)."  # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "google/gemma-3-270m-it"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

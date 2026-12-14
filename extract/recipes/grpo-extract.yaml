@@ -1,0 +1,31 @@
+# Offline GRPO round for the extractor (extract/grpo_round.sh sets dataset, model and output_dir per round).
+model_name_or_path: google/gemma-3-270m-it
+attn_implementation: flash_attention_3
+dataset: ./groups.jsonl
+loss_type: dapo
+advantage_method: z_norm
+kl_beta: 0.0
+initial_min_log_prob: -0.5
+max_prompt_length: 2048
+max_completion_length: 512
+per_device_train_batch_size: 32
+per_device_eval_batch_size: 32
+gradient_accumulation_steps: 4
+num_train_epochs: 1.0
+learning_rate: 2.0e-06
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 3
+weight_decay: 0.0
+gradient_checkpointing: false
+save_strategy: epoch  # the last epoch's checkpoint is the round's policy
+save_only_model: true
+save_total_limit: 1
+eval_strategy: "no"
+generate_eval_examples: false
+logging_steps: 1
+report_to: none
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+use_peft: false
+seed: 0
